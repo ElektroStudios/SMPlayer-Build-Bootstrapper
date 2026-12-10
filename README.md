@@ -40,7 +40,7 @@ See also my [OpenHashTab-Build-Bootstrapper](https://github.com/ElektroStudios/O
 | Git | Reuses a working installation or installs `Git.Git` through WinGet. |
 | WinGet | Used only when a missing WinGet-managed dependency must be installed. Attempts App Installer registration, then bootstraps the client through Microsoft's `Microsoft.WinGet.Client` PowerShell module. |
 | Python | Reuses a compatible 64-bit Python 3.9–3.13 interpreter or installs `Python.Python.3.12` through WinGet. Required only for toolchain or optional OpenSSL downloads. |
-| [uv](https://github.com/astral-sh/uv) | Reuses a working installation or installs `astral-sh.uv` through WinGet. Creates the temporary Python virtual environment and installs its packages; required only when provisioning the toolchain or optional OpenSSL. |
+| [uv](https://github.com/astral-sh/uv) | Reuses a working installation or installs `astral-sh.uv` through WinGet. If WinGet fails to extract the archive (`0x8A15005C`), the script falls back to the official PyPI wheel in a separate temporary Python environment. Other WinGet errors remain fatal. Creates the temporary aqtinstall environment and installs its packages; required only when provisioning the toolchain or optional OpenSSL. |
 | aqtinstall | Installs version 3.3.0 from PyPI using `uv pip install` into an isolated environment created with `uv venv`, without modifying the system Python environment. |
 | Qt | Downloads Qt 5.15.2 (`win64_mingw81`) into `Qt-5.15.2` when the cached kit is missing. |
 | MinGW | Downloads MinGW 8.1.0 x64 into `MinGW-8.1.0` when the cached compiler is missing. |

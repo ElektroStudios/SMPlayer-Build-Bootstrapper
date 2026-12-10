@@ -245,10 +245,45 @@ function Find-Uv {
     }
     return ''
 }
-function Ensure-Uv {
+# Use an isolated PyPI installation only when WinGet cannot extract its archive.
+# The fallback venv hosts uv itself, not aqtinstall; uv still provisions aqtinstall.
+function Install-TemporaryUv([string] $Python) {
+    $uvHome = Join-Path $workDir 'uv-bootstrap-venv'
+    Step 'Installing uv from PyPI into an isolated temporary environment'
+    Run $Python @('-I','-m','venv',$uvHome)
+    $bootstrapPython = Join-Path $uvHome 'Scripts\python.exe'
+    $previousConfig = [Environment]::GetEnvironmentVariable('PIP_CONFIG_FILE','Process')
+    try {
+        [Environment]::SetEnvironmentVariable('PIP_CONFIG_FILE','NUL','Process')
+        Run $bootstrapPython @('-I','-m','pip','--isolated','install','--disable-pip-version-check','--no-input','--no-user','--only-binary=:all:','--no-deps','--index-url','https://pypi.org/simple','uv')
+    } finally {
+        [Environment]::SetEnvironmentVariable('PIP_CONFIG_FILE',$previousConfig,'Process')
+    }
+    $exe = Join-Path $uvHome 'Scripts\uv.exe'
+    if ((Capture $exe @('--version')) -notmatch '^uv \d+\.\d+\.\d+') {
+        throw "The temporary PyPI installation did not provide a working uv executable: $exe"
+    }
+    return $exe
+}
+function Ensure-Uv([string] $Python) {
     Refresh-Path
     $exe = Find-Uv
-    if (-not $exe) { Install-WinGetPackage 'astral-sh.uv'; $exe = Find-Uv }
+    if ($exe) { return $exe }
+    if ($NoInstall) { throw 'uv is unavailable; installation is disabled by -NoInstall.' }
+    try {
+        Install-WinGetPackage 'astral-sh.uv'
+    } catch {
+        # 0x8A15005C = APPINSTALLER_CLI_ERROR_EXTRACT_ARCHIVE_FAILED.
+        # Do not bypass other failures (e.g. hash mismatch or policy blocks).
+        if ($_.Exception.Message -ne 'WinGet failed for astral-sh.uv (-1978335140).') { throw }
+        Write-Warning $_.Exception.Message
+        Write-Warning 'WinGet could not extract the uv archive. Trying the official PyPI wheel instead.'
+        Refresh-Path
+        $exe = Find-Uv
+        if ($exe) { return $exe }
+        return (Install-TemporaryUv $Python)
+    }
+    $exe = Find-Uv
     if (-not $exe) { throw 'uv was not found or cannot run after provisioning.' }
     return $exe
 }
@@ -256,7 +291,7 @@ function Ensure-Aqt {
     if ($script:aqtPython) { return $script:aqtPython }
     if ($NoInstall) { throw 'A missing toolchain cannot be installed with -NoInstall.' }
     $python = Ensure-Python
-    $uv = Ensure-Uv
+    $uv = Ensure-Uv $python
     $venv = Join-Path $workDir 'aqt-venv'
     $exe = Join-Path $venv 'Scripts\python.exe'
     Step "Preparing isolated aqtinstall $aqtVersion environment with uv"
