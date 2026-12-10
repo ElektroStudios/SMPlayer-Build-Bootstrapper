@@ -352,6 +352,69 @@ function Assert-Files([string] $Root, [string[]] $Files) {
 function Copy-Optional([string] $Source, [string] $Target) {
     if (Test-Path -LiteralPath $Source -PathType Leaf) { Copy-Item -LiteralPath $Source -Destination $Target -Force }
 }
+# windeployqt can fail to discover the Windows plugin in a relocated Qt 5 kit.
+# Only this specific error permits manual deployment; other failures remain fatal.
+function Invoke-QtDeployment([string] $Exe, [string] $Target, [string] $Application) {
+    $arguments = @('--release','--no-translations','--compiler-runtime','--dir',$Target,$Application)
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $Exe @arguments 2>&1)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    $message = ($output | ForEach-Object { [string] $_ }) -join "`n"
+    if ($message) { Write-Host $message }
+    if ($code -eq 0) { return $true }
+    if ($code -eq 1 -and $message -match '(?im)^\s*Unable to find the platform plugin\.\s*$') {
+        Write-Warning 'windeployqt could not discover the platform plugin. Using explicit Qt/MinGW deployment with PE import validation.'
+        return $false
+    }
+    throw "Command failed ($code): $Exe $($arguments -join ' ')"
+}
+
+# Follow PE imports iteratively using the exact MinGW objdump executable. Only
+# copy dependencies from the selected kits; never search arbitrary PATH entries.
+function Complete-ManualDeployment([string] $Target, [string] $QtBin, [string] $MingwBin) {
+    $objdump = Join-Path $MingwBin 'objdump.exe'
+    Assert-Files $MingwBin @('objdump.exe')
+    $systemDir = [Environment]::SystemDirectory
+    $pending = New-Object 'System.Collections.Generic.Queue[string]'
+    $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in (Get-ChildItem -LiteralPath $Target -Recurse -File | Where-Object { $_.Extension -in @('.exe','.dll') } | Sort-Object FullName)) {
+        $pending.Enqueue($file.FullName)
+    }
+    while ($pending.Count -gt 0) {
+        $file = $pending.Dequeue()
+        if (-not $visited.Add($file)) { continue }
+        $headers = Capture $objdump @('-p',$file)
+        if ($headers -notmatch '(?im)\bfile format pei-x86-64\s*$') { throw "Not an x64 PE binary: $file" }
+        foreach ($match in [regex]::Matches($headers,'(?im)^\s*DLL Name:\s*([^\r\n]+)')) {
+            $dll = $match.Groups[1].Value.Trim()
+            if ($dll -notmatch '^[A-Za-z0-9_.+-]+\.dll$') { throw "Unexpected PE import name in ${file}: $dll" }
+            $destination = Join-Path $Target $dll
+            if (Test-Path -LiteralPath $destination -PathType Leaf) {
+                $pending.Enqueue($destination)
+                continue
+            }
+            if ($dll -match '^(api-ms-win-|ext-ms-win-)') { continue }
+            $source = ''
+            foreach ($bin in @($QtBin,$MingwBin)) {
+                $candidate = Join-Path $bin $dll
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $source = $candidate; break }
+            }
+            if ($source) {
+                Write-Host "Deploying imported dependency: $dll"
+                Copy-Item -LiteralPath $source -Destination $destination
+                $pending.Enqueue($destination)
+                continue
+            }
+            if (Test-Path -LiteralPath (Join-Path $systemDir $dll) -PathType Leaf) { continue }
+            throw "Unresolved imported dependency '$dll' required by '$file'."
+        }
+    }
+    Write-Host "Validated x64 PE imports for $($visited.Count) deployed binaries."
+}
+
 function Confirm-Build {
     if ($AssumeYes) { return $true }
     if ([Console]::IsInputRedirected) { throw 'An interactive console is required, or specify -AssumeYes.' }
@@ -489,6 +552,15 @@ try {
         if ((Capture $qmake @('-query','QT_VERSION')) -cne $qtVersion) { throw 'Unexpected Qt version in the toolchain cache.' }
         $qtPrefix = Capture $qmake @('-query','QT_INSTALL_PREFIX')
         if ([IO.Path]::GetFullPath($qtPrefix).TrimEnd('\') -ne $qtRoot) { throw "Qt installation prefix does not match the cache directory: $qtPrefix" }
+        $qtPluginPath = Capture $qmake @('-query','QT_INSTALL_PLUGINS')
+        $qtLibraryPath = Capture $qmake @('-query','QT_INSTALL_BINS')
+        $expectedPlugins = Join-Path $qtRoot 'plugins'
+        $qtDeploymentPathsValid = ($qtPluginPath -and $qtLibraryPath -and
+            ([IO.Path]::GetFullPath($qtPluginPath).TrimEnd('\') -eq $expectedPlugins) -and
+            ([IO.Path]::GetFullPath($qtLibraryPath).TrimEnd('\') -eq $qtBin))
+        if (-not $qtDeploymentPathsValid) {
+            Write-Warning "Unexpected Qt deployment paths reported by qmake: plugins='$qtPluginPath'; binaries='$qtLibraryPath'. Explicit deployment will be used."
+        }
         if ((Capture $gcc @('-dumpfullversion','-dumpversion')) -cne '8.1.0' -or (Capture $gcc @('-dumpmachine')) -cne 'x86_64-w64-mingw32') { throw 'Unexpected MinGW compiler version or target architecture.' }
         Step 'Generating revision header'
         if (Test-Path -LiteralPath (Join-Path $RepoDir 'src\svn_revision.h')) { Write-Warning 'An existing src\svn_revision.h may take precedence over the generated header. It will not be overwritten.' }
@@ -519,8 +591,15 @@ try {
         $deploy = Join-Path $workDir 'deploy'
         New-Item -ItemType Directory -Path $deploy | Out-Null
         Copy-Item -LiteralPath $compiled -Destination (Join-Path $deploy 'smplayer.exe')
-        Run (Join-Path $qtBin 'windeployqt.exe') @('--release','--no-translations','--compiler-runtime','--dir',$deploy,(Join-Path $deploy 'smplayer.exe'))
-        Get-ChildItem -LiteralPath $deploy -Force | Copy-Item -Destination $publishStage -Recurse -Force
+        $automaticDeployment = $false
+        if ($qtDeploymentPathsValid) {
+            $automaticDeployment = Invoke-QtDeployment (Join-Path $qtBin 'windeployqt.exe') $deploy (Join-Path $deploy 'smplayer.exe')
+        }
+        if ($automaticDeployment) {
+            Get-ChildItem -LiteralPath $deploy -Force | Copy-Item -Destination $publishStage -Recurse -Force
+        } else {
+            Step 'Deploying Qt and MinGW runtimes explicitly'
+        }
         foreach ($dll in @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','Qt5Svg.dll','Qt5DBus.dll','libEGL.dll','libGLESv2.dll','d3dcompiler_47.dll','opengl32sw.dll')) {
             $destination = Join-Path $publishStage $dll
             if (-not (Test-Path -LiteralPath $destination)) { Copy-Optional (Join-Path $qtBin $dll) $publishStage }
@@ -542,6 +621,13 @@ try {
                     Copy-Item -LiteralPath $from -Destination $to -Force
                 }
             }
+        }
+        # Resolve runtime paths relative to smplayer.exe, including when the
+        # unpatched Qt5Core.dll is copied directly from the relocated kit.
+        [IO.File]::WriteAllText((Join-Path $publishStage 'qt.conf'),"[Paths]`r`nPrefix=.`r`nPlugins=.`r`nTranslations=translations`r`nQml2Imports=qml`r`n",[Text.Encoding]::ASCII)
+        if (-not $automaticDeployment) {
+            Assert-Files $publishStage @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll')
+            Complete-ManualDeployment $publishStage $qtBin $mingwBin
         }
         Step 'Compiling and copying translations'
         $transTemp = Join-Path $workDir 'translations'
@@ -613,7 +699,7 @@ try {
             Get-ChildItem -LiteralPath $MpvDir -Force | Copy-Item -Destination $target -Recurse -Force
             Assert-Files $target @('mpv.exe')
         } else { Write-Warning 'No playback engine bundled. Configure an existing mpv/MPlayer executable or supply -MpvDir.' }
-        Assert-Files $publishStage @('smplayer.exe','simple_web_server.exe','Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
+        Assert-Files $publishStage @('smplayer.exe','simple_web_server.exe','qt.conf','Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
         if ($null -ne $sourceStatus) {
             $statusAfter = Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')
             if ($statusAfter -cne $sourceStatus) { Write-Warning 'Git working-tree status changed during the build. Inspect git status; no changes have been discarded.' }

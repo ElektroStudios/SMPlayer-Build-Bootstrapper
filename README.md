@@ -52,7 +52,7 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 
 - Generates the revision header from the Git commit count, where available.
 - Builds `smplayer.exe` with qmake and `mingw32-make` and compiles `simple_web_server.exe` with GCC.
-- Deploys Qt dependencies and plugins using `windeployqt`, supplemented by explicit runtime and plugin checks.
+- Deploys Qt dependencies and plugins using `windeployqt`, supplemented by explicit runtime and plugin checks. If qmake reports unexpected deployment paths or `windeployqt` cannot discover the Windows platform plugin, deploys the selected Qt and MinGW files directly and checks their x64 PE imports using MinGW `objdump`. Other `windeployqt` failures remain fatal. A local `qt.conf` makes the runtime plugin paths relative to the application directory.
 - Compiles SMPlayer translations and copies Qt translations, default shortcuts and upstream license notices.
 - Supports copying an existing mpv distribution into the output with `-MpvDir`.
 - Publishes a new timestamped output directory only after the required files have been checked. Records the source commit, build settings and executable SHA-256 checksum in `build-info.txt`.
@@ -176,7 +176,7 @@ This is the initial standalone adaptation of the PowerShell build script. End-to
 - **Legacy toolchain:** Qt 5.15.2 and MinGW 8.1.0 are deliberately retained from the original build script. They are old versions, and compatibility with future upstream commits or mirror changes is not guaranteed. The script is not a bit-for-bit reproducible build system.
 - **Legacy HTTPS:** OpenSSL 1.1.1 reached end-of-life in September 2023. It is not downloaded by default. Qt HTTPS-dependent functionality may be unavailable without compatible DLLs. The optional legacy download can fail if Qt mirrors no longer carry those files.
 - **Application deployment:** The output contains the compiled SMPlayer frontend and runtime files, not the complete official NSIS installer or official portable distribution. External playback engines, themes, skins, yt-dlp and other optional components are outside the default build scope.
-- **Validation:** Required output files and a SHA-256 checksum are checked; a successful build does not by itself establish that media playback, every plugin, or every feature works. Existing cached kits are not repaired automatically; move an incomplete cache aside and rerun the script.
+- **Validation:** Required output files and a SHA-256 checksum are checked; the manual deployment fallback additionally checks static PE imports against the deployed files, selected toolchains and local Windows system directory. This does not validate dynamically loaded modules, all Windows versions, media playback, every plugin, or every feature. Existing cached kits are not repaired automatically; move an incomplete cache aside and rerun the script.
 
 Further testing and contributions are welcome.
 
