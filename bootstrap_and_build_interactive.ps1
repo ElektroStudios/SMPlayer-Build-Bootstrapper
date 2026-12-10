@@ -13,7 +13,7 @@
     Bootstraps and builds SMPlayer for 64-bit Windows.
 .DESCRIPTION
     Clones the official master branch when run outside an existing SMPlayer checkout.
-    Reuses compatible tools and installs missing Git, WinGet, Python, aqtinstall,
+    Reuses compatible tools and installs missing Git, WinGet, Python, uv, aqtinstall,
     Qt 5.15.2 and MinGW 8.1.0 as needed. Builds outside the source tree and deploys
     the frontend to a new timestamped directory. Playback engines are separate.
 .PARAMETER RepoDir
@@ -197,7 +197,7 @@ function Ensure-Git {
 function Test-Python([string] $Exe) {
     if (-not $Exe -or $Exe -match '\\Microsoft\\WindowsApps\\') { return $false }
     try {
-        return ((Capture $Exe @('-c',"import sys,struct,venv; print('OK' if (3,9)<=sys.version_info[:2]<=(3,13) and struct.calcsize('P')==8 else 'NO')")) -ceq 'OK')
+        return ((Capture $Exe @('-c',"import sys,struct; print('OK' if (3,9)<=sys.version_info[:2]<=(3,13) and struct.calcsize('P')==8 else 'NO')")) -ceq 'OK')
     } catch { Write-Verbose $_.Exception.Message; return $false }
 }
 function Find-Python {
@@ -230,15 +230,52 @@ function Ensure-Python {
     if (-not $exe) { throw 'A compatible 64-bit Python 3.9-3.13 interpreter was not found after provisioning.' }
     return $exe
 }
+function Find-Uv {
+    $candidates = @(Get-Command 'uv.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $candidates += @(
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\uv.exe'),
+        (Join-Path $env:ProgramFiles 'WinGet\Links\uv.exe'),
+        (Join-Path $env:USERPROFILE '.local\bin\uv.exe'),
+        (Join-Path $env:USERPROFILE '.cargo\bin\uv.exe')
+    )
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        try {
+            if ((Capture $candidate @('--version')) -match '^uv \d+\.\d+\.\d+') { return $candidate }
+        } catch { Write-Verbose $_.Exception.Message }
+    }
+    return ''
+}
+function Ensure-Uv {
+    Refresh-Path
+    $exe = Find-Uv
+    if (-not $exe) { Install-WinGetPackage 'astral-sh.uv'; $exe = Find-Uv }
+    if (-not $exe) { throw 'uv was not found or cannot run after provisioning.' }
+    return $exe
+}
 function Ensure-Aqt {
     if ($script:aqtPython) { return $script:aqtPython }
     if ($NoInstall) { throw 'A missing toolchain cannot be installed with -NoInstall.' }
     $python = Ensure-Python
+    $uv = Ensure-Uv
     $venv = Join-Path $workDir 'aqt-venv'
-    Step "Preparing isolated aqtinstall $aqtVersion environment"
-    Run $python @('-m','venv',$venv)
     $exe = Join-Path $venv 'Scripts\python.exe'
-    Run $exe @('-m','pip','--isolated','install','--disable-pip-version-check','--index-url','https://pypi.org/simple',"aqtinstall==$aqtVersion")
+    Step "Preparing isolated aqtinstall $aqtVersion environment with uv"
+
+    # Ignore inherited uv settings that could redirect the environment, package
+    # index or installation target. Restore them even if provisioning fails.
+    $uvEnvironment = @{}
+    try {
+        foreach ($entry in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'UV_*' })) {
+            $uvEnvironment[$entry.Name] = $entry.Value
+            [Environment]::SetEnvironmentVariable($entry.Name, $null, 'Process')
+        }
+        Run $uv @('--no-config','--no-python-downloads','venv','--python',$python,$venv)
+        Run $uv @('--no-config','--no-python-downloads','pip','install','--python',$exe,'--index-url','https://pypi.org/simple',"aqtinstall==$aqtVersion")
+    } finally {
+        foreach ($name in $uvEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $uvEnvironment[$name], 'Process')
+        }
+    }
     Run $exe @('-m','aqt','version')
     $script:aqtPython = $exe
     return $exe

@@ -39,8 +39,9 @@ See also my [OpenHashTab-Build-Bootstrapper](https://github.com/ElektroStudios/O
 | --- | --- |
 | Git | Reuses a working installation or installs `Git.Git` through WinGet. |
 | WinGet | Used only when a missing WinGet-managed dependency must be installed. Attempts App Installer registration, then bootstraps the client through Microsoft's `Microsoft.WinGet.Client` PowerShell module. |
-| Python | Reuses a compatible 64-bit Python 3.9–3.13 interpreter or installs `Python.Python.3.12` through WinGet. Required only for toolchain downloads. |
-| aqtinstall | Installs version 3.3.0 in a temporary Python virtual environment from PyPI, without installing it into the system Python environment. |
+| Python | Reuses a compatible 64-bit Python 3.9–3.13 interpreter or installs `Python.Python.3.12` through WinGet. Required only for toolchain or optional OpenSSL downloads. |
+| [uv](https://github.com/astral-sh/uv) | Reuses a working installation or installs `astral-sh.uv` through WinGet. Creates the temporary Python virtual environment and installs its packages; required only when provisioning the toolchain or optional OpenSSL. |
+| aqtinstall | Installs version 3.3.0 from PyPI using `uv pip install` into an isolated environment created with `uv venv`, without modifying the system Python environment. |
 | Qt | Downloads Qt 5.15.2 (`win64_mingw81`) into `Qt-5.15.2` when the cached kit is missing. |
 | MinGW | Downloads MinGW 8.1.0 x64 into `MinGW-8.1.0` when the cached compiler is missing. |
 | OpenSSL 1.1 | Optional legacy runtime dependency. Use `-IncludeLegacyOpenSsl` to attempt provisioning from Qt mirrors, or `-OpenSslDir` to use an existing matching DLL pair. Not installed by default. |
@@ -58,7 +59,7 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 
 ### Reliability and minimal side effects
 
-- Uses isolated, uniquely named temporary directories for build and dependency staging.
+- Uses isolated, uniquely named temporary directories for build and dependency staging. Creates the aqtinstall environment with `uv` and removes it during cleanup; uv may retain its standard package cache for faster subsequent installations.
 - Reuses the dedicated Qt and MinGW cache on subsequent runs.
 - Does not forcibly replace existing toolchain directories, source checkouts or previous builds.
 - Keeps its PATH and Qt environment changes in the running process and restores them on exit. Package installation itself can modify the user or system environment.
@@ -89,7 +90,7 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 - Internet access for the initial source checkout and missing tools. WinGet provisioning requires a supported Windows installation with functional AppX/MSIX deployment, applicable network access and permissions. Elevation may be necessary for some installers.
 - Sufficient free disk space for the source, compiler, Qt toolkit and build artifacts.
 
-Git, Python, Qt, MinGW and WinGet do not need to be manually installed beforehand on a supported environment.
+Git, Python, uv, Qt, MinGW and WinGet do not need to be manually installed beforehand on a supported environment.
 
 ## Usage
 
