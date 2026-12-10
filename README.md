@@ -18,6 +18,18 @@ My goal is a convenient and repeatable build experience that is not tailored exc
 
 See also my [OpenHashTab-Build-Bootstrapper](https://github.com/ElektroStudios/OpenHashTab-Build-Bootstrapper) project for a similar approach to Windows build automation.
 
+## Screenshots
+
+<p align="center">
+  <img src="./screenshots/01.png" width="48%" alt="01" />
+  <img src="./screenshots/02.png" width="48%" alt="02" />
+</p>
+
+<p align="center">
+  <img src="./screenshots/03.png" width="48%" alt="03" />
+  <img src="./screenshots/04.png" width="48%" alt="04" />
+</p>
+
 ## Features
 
 ### Automatic source acquisition
@@ -188,4 +200,4 @@ The script is provided as-is. Review it before running it, particularly when all
 
 ## License
 
-This repository's bootstrapper is licensed under the **MIT License** (`MIT`). See [LICENSE](LICENSE) for details. This license does not apply to SMPlayer or the third-party software downloaded or built by the script.
+This project is licensed under the **MIT License** (`MIT`). See the [LICENSE](LICENSE) file for details.
