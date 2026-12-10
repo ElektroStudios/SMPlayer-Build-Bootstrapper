@@ -1,0 +1,5 @@
+# Local source, generated binaries and reusable toolchain cache.
+/smplayer/
+/smplayer-build/
+/smplayer-toolchain/
+/.smplayer-clone-*/

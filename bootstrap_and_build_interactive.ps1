@@ -1,0 +1,578 @@
+﻿<#PSScriptInfo
+.VERSION 1.1
+#>
+
+# Copyright 2026 ElektroStudios
+
+# SPDX-License-Identifier: MIT
+
+#Requires -Version 5.1
+
+<#
+.SYNOPSIS
+    Bootstraps and builds SMPlayer for 64-bit Windows.
+.DESCRIPTION
+    Clones the official master branch when run outside an existing SMPlayer checkout.
+    Reuses compatible tools and installs missing Git, WinGet, Python, aqtinstall,
+    Qt 5.15.2 and MinGW 8.1.0 as needed. Builds outside the source tree and deploys
+    the frontend to a new timestamped directory. Playback engines are separate.
+.PARAMETER RepoDir
+    Existing SMPlayer checkout to build. No source update is performed in this mode.
+.PARAMETER DistDir
+    Parent of timestamped build directories. Defaults to smplayer-build beside the source.
+.PARAMETER BaseDir
+    Toolchain cache. Defaults to smplayer-toolchain beside the source.
+.PARAMETER Portable
+    Build with PORTABLE_APP enabled (default: true). False builds the standard executable.
+.PARAMETER UpdateSource
+    Fast-forward a clean, official standalone clone on master. Never resets local changes.
+.PARAMETER NoInstall
+    Do not install missing tools. Source cloning and updating are still allowed.
+.PARAMETER AssumeYes
+    Skip the initial Y/N confirmation for automation.
+.PARAMETER NoPause
+    Skip the final console pause.
+.PARAMETER Jobs
+    Number of parallel make jobs (defaults to the logical processor count).
+.PARAMETER IncludeLegacyOpenSsl
+    Attempt to retrieve legacy OpenSSL 1.1 from Qt mirrors if no cached pair is present.
+    This is opt-in because OpenSSL 1.1 is end-of-life; failure is reported as a warning.
+.PARAMETER OpenSslDir
+    Optional directory containing a matched pair of legacy OpenSSL 1.1 x64 DLLs.
+.PARAMETER MpvDir
+    Optional directory containing an existing mpv.exe distribution to copy into the output.
+.NOTES
+    Windows PowerShell 5.1, x64 Windows 10/11 with working AppX/WinGet support when needed.
+    Source and toolchain paths must use ASCII characters without spaces. Internet access
+    and permissions to install missing prerequisites are required on a clean system.
+    The script is not an installer builder and does not compile mpv or MPlayer.
+#>
+[CmdletBinding()]
+param(
+    [string] $RepoDir = '',
+    [string] $DistDir = '',
+    [string] $BaseDir = '',
+    [bool] $Portable = $true,
+    [switch] $UpdateSource,
+    [switch] $NoInstall,
+    [switch] $AssumeYes,
+    [switch] $NoPause,
+    [ValidateRange(1,1024)] [int] $Jobs = [Environment]::ProcessorCount,
+    [switch] $IncludeLegacyOpenSsl,
+    [string] $OpenSslDir = '',
+    [string] $MpvDir = ''
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$originalPath = $env:Path
+$originalTls = [Net.ServicePointManager]::SecurityProtocol
+$qtEnvironment = @{}
+foreach ($name in @('QTDIR','QT_PLUGIN_PATH','QT_QPA_PLATFORM_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QMAKESPEC','QMAKEFEATURES','MAKEFLAGS')) {
+    $qtEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
+}
+$sourceUrl = 'https://github.com/smplayer-dev/smplayer.git'
+$qtVersion = '5.15.2'
+$aqtVersion = '3.3.0'
+$workDir = ''
+$publishStage = ''
+$cloneStage = ''
+$cacheLock = $null
+$exitCode = 1
+$cancelled = $false
+$script:aqtPython = ''
+
+function Step([string] $Message) {
+    Write-Host "`n=== $Message ===" -ForegroundColor Cyan
+}
+
+# Native stdout is displayed rather than leaked into a function's return value.
+function Run([string] $Exe, [string[]] $Arguments) {
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Executable not found: $Exe" }
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Exe @Arguments | Out-Host
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    if ($code -ne 0) { throw "Command failed ($code): $Exe $($Arguments -join ' ')" }
+}
+function Capture([string] $Exe, [string[]] $Arguments) {
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Executable not found: $Exe" }
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $Exe @Arguments 2>$null)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    if ($code -ne 0) { throw "Command failed ($code): $Exe $($Arguments -join ' ')" }
+    return ($output -join "`n").Trim()
+}
+function Find-Exe([string] $Name) {
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $cmd) { return $cmd.Source }
+    return ''
+}
+function Refresh-Path {
+    $parts = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'), [Environment]::GetEnvironmentVariable('Path','User'))
+    $env:Path = (($parts -join ';') -split ';' | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';'
+}
+function Find-WorkingWinGet {
+    $candidates = @(Get-Command 'winget.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $candidates += (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe')
+    foreach ($exe in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        try {
+            if ((Capture $exe @('--version')) -match '(?m)^v?\d+\.\d+') { return $exe }
+        } catch { Write-Verbose $_.Exception.Message }
+    }
+    return ''
+}
+function Register-AppInstaller {
+    $cmd = Get-Command Add-AppxPackage -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and $cmd.Parameters.ContainsKey('RegisterByFamilyName')) {
+        try {
+            Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction Stop | Out-Null
+        } catch { Write-Verbose $_.Exception.Message }
+    }
+}
+function Ensure-WinGet {
+    Refresh-Path
+    $exe = Find-WorkingWinGet
+    if ($exe) { return $exe }
+    if ($NoInstall) { throw 'WinGet is unavailable; installation is disabled by -NoInstall.' }
+    if ([Environment]::OSVersion.Version.Build -lt 17763) { throw 'WinGet requires a supported Windows release (Windows 10 1809 or later).' }
+    Step 'Checking App Installer registration'
+    Register-AppInstaller
+    Refresh-Path
+    $exe = Find-WorkingWinGet
+    if ($exe) { return $exe }
+    Step 'Bootstrapping WinGet using Microsoft.WinGet.Client'
+    $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
+    if ($null -eq $module) {
+        $gallery = Get-PSRepository -Name PSGallery -ErrorAction Stop
+        if ($gallery.SourceLocation.TrimEnd('/') -notin @('https://www.powershellgallery.com/api/v2','https://powershellgallery.com/api/v2')) {
+            throw 'PSGallery does not point to the official PowerShell Gallery.'
+        }
+        $provider = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' } | Select-Object -First 1
+        if ($null -eq $provider) { Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force | Out-Null }
+        Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false
+        $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
+    }
+    if ($null -eq $module) { throw 'Microsoft.WinGet.Client could not be located.' }
+    Import-Module $module.Path -ErrorAction Stop
+    $repair = Get-Command 'Microsoft.WinGet.Client\Repair-WinGetPackageManager' -ErrorAction Stop
+    if (-not $repair.Parameters.ContainsKey('Latest')) { throw 'Microsoft.WinGet.Client does not support -Latest; update the module and retry.' }
+    & $repair -Latest -ErrorAction Stop | Out-Host
+    Refresh-Path
+    $exe = Find-WorkingWinGet
+    if (-not $exe) { Register-AppInstaller; Refresh-Path; $exe = Find-WorkingWinGet }
+    if (-not $exe) { throw 'WinGet is still unavailable. Check App Installer, AppX deployment, network and Windows policies.' }
+    return $exe
+}
+function Install-WinGetPackage([string] $Id) {
+    if ($NoInstall) { throw "Missing prerequisite: $Id. Installation disabled by -NoInstall." }
+    $exe = Ensure-WinGet
+    Step "Installing $Id"
+    $arguments = @('install','--id',$Id,'--exact','--source','winget','--architecture','x64','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements','--no-upgrade')
+    $process = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    if ($process.ExitCode -notin @(0,-1978335135)) { throw "WinGet failed for $Id ($($process.ExitCode))." }
+    Refresh-Path
+}
+function Find-Git {
+    foreach ($candidate in @((Find-Exe 'git.exe'), (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'))) {
+        if ($candidate) {
+            try { if ((Capture $candidate @('--version')) -match '^git version ') { return $candidate } }
+            catch { Write-Verbose $_.Exception.Message }
+        }
+    }
+    return ''
+}
+function Ensure-Git {
+    Refresh-Path
+    $exe = Find-Git
+    if (-not $exe) { Install-WinGetPackage 'Git.Git'; $exe = Find-Git }
+    if (-not $exe) { throw 'Git was not found or cannot run after provisioning.' }
+    return $exe
+}
+function Test-Python([string] $Exe) {
+    if (-not $Exe -or $Exe -match '\\Microsoft\\WindowsApps\\') { return $false }
+    try {
+        return ((Capture $Exe @('-c',"import sys,struct,venv; print('OK' if (3,9)<=sys.version_info[:2]<=(3,13) and struct.calcsize('P')==8 else 'NO')")) -ceq 'OK')
+    } catch { Write-Verbose $_.Exception.Message; return $false }
+}
+function Find-Python {
+    $candidates = @((Find-Exe 'python.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'), (Join-Path $env:ProgramFiles 'Python312\python.exe'))
+    $launcher = Find-Exe 'py.exe'
+    if ($launcher -and $launcher -notmatch '\\Microsoft\\WindowsApps\\') {
+        foreach ($version in @('-3.12','-3.13','-3.11','-3.10','-3.9')) {
+            try { $candidates += (Capture $launcher @($version,'-c','import sys; print(sys.executable)')) } catch { Write-Verbose $_.Exception.Message }
+        }
+    }
+    foreach ($root in @('HKCU:\Software\Python\PythonCore','HKLM:\Software\Python\PythonCore')) {
+        foreach ($version in @('3.12','3.13','3.11','3.10','3.9')) {
+            $key = Get-Item -LiteralPath "$root\$version\InstallPath" -ErrorAction SilentlyContinue
+            if ($null -ne $key) {
+                $path = $key.GetValue('ExecutablePath')
+                if (-not $path -and $key.GetValue('')) { $path = Join-Path ($key.GetValue('')) 'python.exe' }
+                if ($path) { $candidates += $path }
+            }
+        }
+    }
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (Test-Python $candidate) { return $candidate }
+    }
+    return ''
+}
+function Ensure-Python {
+    Refresh-Path
+    $exe = Find-Python
+    if (-not $exe) { Install-WinGetPackage 'Python.Python.3.12'; $exe = Find-Python }
+    if (-not $exe) { throw 'A compatible 64-bit Python 3.9-3.13 interpreter was not found after provisioning.' }
+    return $exe
+}
+function Ensure-Aqt {
+    if ($script:aqtPython) { return $script:aqtPython }
+    if ($NoInstall) { throw 'A missing toolchain cannot be installed with -NoInstall.' }
+    $python = Ensure-Python
+    $venv = Join-Path $workDir 'aqt-venv'
+    Step "Preparing isolated aqtinstall $aqtVersion environment"
+    Run $python @('-m','venv',$venv)
+    $exe = Join-Path $venv 'Scripts\python.exe'
+    Run $exe @('-m','pip','--isolated','install','--disable-pip-version-check','--index-url','https://pypi.org/simple',"aqtinstall==$aqtVersion")
+    Run $exe @('-m','aqt','version')
+    $script:aqtPython = $exe
+    return $exe
+}
+function Test-Source([string] $Path) {
+    foreach ($relative in @('src\smplayer.pro','src\version.cpp','webserver','src\translations')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Path $relative))) { return $false }
+    }
+    return $true
+}
+function Assert-StandaloneSource([string] $Git, [string] $Path) {
+    if (-not (Test-Source $Path)) { throw "Incomplete SMPlayer source directory: $Path" }
+    $top = Capture $Git @('-C',$Path,'rev-parse','--show-toplevel')
+    if ([IO.Path]::GetFullPath($top).TrimEnd('\') -ne $Path.TrimEnd('\')) { throw "Not a Git repository root: $Path" }
+    $origin = Capture $Git @('-C',$Path,'remote','get-url','origin')
+    if ($origin -notmatch '^https://github\.com/smplayer-dev/smplayer(?:\.git)?/?$') { throw "Unexpected standalone origin: $origin. Use -RepoDir for another checkout." }
+    $branch = Capture $Git @('-C',$Path,'symbolic-ref','--short','HEAD')
+    if ($branch -cne 'master') { throw "Standalone clone is on '$branch'; use -RepoDir to build that checkout without switching branches." }
+}
+function Resolve-FullPath([string] $Path) {
+    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ($absolute.TrimEnd('\') -eq [IO.Path]::GetPathRoot($absolute).TrimEnd('\')) { throw "A drive or share root cannot be used: $absolute" }
+    return $absolute.TrimEnd('\')
+}
+function Assert-BuildPath([string] $Path) {
+    if ($Path -match '[^\x21-\x7E]' -or $Path -match '[#&%()!;]') { throw "Use an ASCII path without spaces or shell metacharacters for Qt/MinGW: $Path" }
+}
+function Is-Within([string] $Child, [string] $Parent) {
+    $c = $Child.TrimEnd('\') + '\'
+    $p = $Parent.TrimEnd('\') + '\'
+    return $c.StartsWith($p,[StringComparison]::OrdinalIgnoreCase)
+}
+function Assert-Files([string] $Root, [string[]] $Files) {
+    foreach ($relative in $Files) {
+        $path = Join-Path $Root $relative
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file missing: $path" }
+    }
+}
+function Copy-Optional([string] $Source, [string] $Target) {
+    if (Test-Path -LiteralPath $Source -PathType Leaf) { Copy-Item -LiteralPath $Source -Destination $Target -Force }
+}
+function Confirm-Build {
+    if ($AssumeYes) { return $true }
+    if ([Console]::IsInputRedirected) { throw 'An interactive console is required, or specify -AssumeYes.' }
+    Write-Host 'Continue? [Y/N]: ' -ForegroundColor Yellow -NoNewline
+    while ($true) {
+        $key = [Console]::ReadKey($true)
+        if ($key.KeyChar -in @('Y','y')) { Write-Host 'Y'; return $true }
+        if ($key.KeyChar -in @('N','n')) { Write-Host 'N'; return $false }
+    }
+}
+
+try {
+    if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+        throw 'Run this script in a 64-bit Windows PowerShell console on x64 Windows.'
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
+    $standalone = -not $RepoDir -and -not (Test-Source $PSScriptRoot)
+    if ($standalone -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'src\smplayer.pro'))) { throw 'The local SMPlayer source checkout is incomplete.' }
+    if (-not $RepoDir) { $RepoDir = if ($standalone) { Join-Path $PSScriptRoot 'smplayer' } else { $PSScriptRoot } }
+    $RepoDir = Resolve-FullPath $RepoDir
+    $parent = Split-Path -Path $RepoDir -Parent
+    if (-not $DistDir) { $DistDir = Join-Path $parent 'smplayer-build' }
+    if (-not $BaseDir) { $BaseDir = Join-Path $parent 'smplayer-toolchain' }
+    $DistDir = Resolve-FullPath $DistDir
+    $BaseDir = Resolve-FullPath $BaseDir
+    Assert-BuildPath $RepoDir
+    Assert-BuildPath $BaseDir
+    if ((Is-Within $BaseDir $RepoDir) -or (Is-Within $DistDir $RepoDir) -or (Is-Within $RepoDir $BaseDir) -or (Is-Within $RepoDir $DistDir) -or (Is-Within $BaseDir $DistDir) -or (Is-Within $DistDir $BaseDir)) {
+        throw 'Source, toolchain and output roots must be separate, non-nested directories.'
+    }
+    if ($UpdateSource -and -not $standalone) { throw '-UpdateSource applies only to the automatic standalone checkout.' }
+    if (-not $standalone -and -not (Test-Source $RepoDir)) { throw "Not a complete SMPlayer source checkout: $RepoDir" }
+    if ($OpenSslDir) {
+        $OpenSslDir = Resolve-FullPath $OpenSslDir
+        Assert-Files $OpenSslDir @('libcrypto-1_1-x64.dll','libssl-1_1-x64.dll')
+    }
+    if ($MpvDir) {
+        $MpvDir = Resolve-FullPath $MpvDir
+        Assert-Files $MpvDir @('mpv.exe')
+        if (Is-Within $DistDir $MpvDir) { throw 'MpvDir cannot contain the output root.' }
+    }
+    $qtRoot = Join-Path $BaseDir "Qt-$qtVersion"
+    $mingwRoot = Join-Path $BaseDir 'MinGW-8.1.0'
+    $qtBin = Join-Path $qtRoot 'bin'
+    $mingwBin = Join-Path $mingwRoot 'bin'
+    $edition = if ($Portable) { 'Portable (PORTABLE_APP)' } else { 'Standard' }
+    Step 'SMPlayer - Build configuration'
+    Write-Host "Source      : $RepoDir"
+    Write-Host "Source mode : $(if ($standalone) { 'Standalone' } else { 'Existing checkout' })"
+    Write-Host "Toolchain   : $BaseDir (Qt $qtVersion / MinGW 8.1.0 x64)"
+    Write-Host "Output      : $DistDir"
+    Write-Host "Edition     : $edition"
+    Write-Host "Jobs        : $Jobs"
+    Write-Host "Update      : $UpdateSource"
+    Write-Host "Install     : $(-not $NoInstall)"
+    Write-Host "Legacy TLS  : $(if ($OpenSslDir) { $OpenSslDir } elseif ($IncludeLegacyOpenSsl) { 'Opt-in download' } else { 'Not bundled' })"
+    Write-Host "MPV         : $(if ($MpvDir) { $MpvDir } else { 'Not bundled' })"
+    Write-Host 'Missing prerequisites may be installed. Existing source changes are never reset.'
+    if (-not (Confirm-Build)) { $cancelled = $true; $exitCode = 0; Write-Host 'Build cancelled.'; return }
+
+    New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null
+    $cacheLock = [IO.File]::Open((Join-Path $BaseDir '.bootstrap.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    if ($standalone) {
+        $git = Ensure-Git
+        if (-not (Test-Path -LiteralPath $RepoDir)) {
+            Step 'Cloning official SMPlayer master branch'
+            $cloneStage = Join-Path $parent ('.smplayer-clone-' + [guid]::NewGuid().ToString('N'))
+            Run $git @('clone','--branch','master','--recurse-submodules','--',$sourceUrl,$cloneStage)
+            Assert-StandaloneSource $git $cloneStage
+            [IO.Directory]::Move($cloneStage,$RepoDir)
+            $cloneStage = ''
+        } else {
+            Assert-StandaloneSource $git $RepoDir
+            if ($UpdateSource) {
+                if (Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')) { throw 'The standalone checkout is not clean. Commit or move local changes before updating.' }
+                Step 'Fetching and fast-forwarding official master'
+                Run $git @('-C',$RepoDir,'fetch','origin','refs/heads/master:refs/remotes/origin/master')
+                Run $git @('-C',$RepoDir,'merge-base','--is-ancestor','HEAD','refs/remotes/origin/master')
+                Run $git @('-C',$RepoDir,'merge','--ff-only','refs/remotes/origin/master')
+                Run $git @('-C',$RepoDir,'submodule','update','--init','--recursive')
+            }
+        }
+    } else {
+        $git = if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) { Ensure-Git } else { Find-Git }
+    }
+    if (-not (Test-Source $RepoDir)) { throw 'Source checkout validation failed.' }
+    $sourceStatus = $null
+    $revision = '0'
+    $commit = 'unknown (source archive)'
+    if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) {
+        $revision = Capture $git @('-C',$RepoDir,'rev-list','--count','HEAD')
+        if ($revision -notmatch '^\d+$') { throw 'Git returned an invalid commit count.' }
+        $commit = Capture $git @('-C',$RepoDir,'rev-parse','HEAD')
+        $sourceStatus = Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')
+        if ((Capture $git @('-C',$RepoDir,'rev-parse','--is-shallow-repository')) -eq 'true') { Write-Warning 'Shallow checkout: the generated revision is based on available history only.' }
+    } else { Write-Warning 'Source archive: generated revision is 0.' }
+    $workDir = Join-Path $BaseDir ('_build_' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $workDir | Out-Null
+    $qtRequired = @('bin\qmake.exe','bin\lrelease.exe','bin\windeployqt.exe','bin\Qt5Core.dll','bin\Qt5Gui.dll','bin\Qt5Network.dll','bin\Qt5Qml.dll','bin\Qt5Widgets.dll','bin\Qt5Xml.dll','plugins\platforms\qwindows.dll')
+    $mingwRequired = @('bin\mingw32-make.exe','bin\gcc.exe','bin\g++.exe','bin\windres.exe','bin\libgcc_s_seh-1.dll','bin\libstdc++-6.dll','bin\libwinpthread-1.dll')
+    $needQt = -not (Test-Path -LiteralPath $qtRoot)
+    $needMingw = -not (Test-Path -LiteralPath $mingwRoot)
+    if (-not $needQt) { Assert-Files $qtRoot $qtRequired }
+    if (-not $needMingw) { Assert-Files $mingwRoot $mingwRequired }
+    Push-Location -LiteralPath $workDir
+    try {
+        if ($needQt -or $needMingw) {
+            $python = Ensure-Aqt
+            $stage = Join-Path $workDir 'aqt-stage'
+            New-Item -ItemType Directory -Path $stage | Out-Null
+            if ($needQt) {
+                Step "Downloading Qt $qtVersion (win64_mingw81)"
+                Run $python @('-m','aqt','install-qt','-O',$stage,'windows','desktop',$qtVersion,'win64_mingw81')
+                $stagedQt = Join-Path $stage "$qtVersion\mingw81_64"
+                Assert-Files $stagedQt $qtRequired
+                # The kit is relocated to the original script's descriptive cache directory.
+                [IO.File]::WriteAllText((Join-Path $stagedQt 'bin\qt.conf'),"[Paths]`r`nPrefix=..`r`n",[Text.Encoding]::ASCII)
+                [IO.Directory]::Move($stagedQt,$qtRoot)
+            }
+            if ($needMingw) {
+                Step 'Downloading MinGW 8.1.0 x64'
+                Run $python @('-m','aqt','install-tool','-O',$stage,'windows','desktop','tools_mingw','qt.tools.win64_mingw810')
+                $stagedMingw = Join-Path $stage 'Tools\mingw810_64'
+                Assert-Files $stagedMingw $mingwRequired
+                [IO.Directory]::Move($stagedMingw,$mingwRoot)
+            }
+        }
+        Assert-Files $qtRoot $qtRequired
+        Assert-Files $mingwRoot $mingwRequired
+        foreach ($name in $qtEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
+        $env:Path = "$qtBin;$mingwBin;$env:Path"
+        $qmake = Join-Path $qtBin 'qmake.exe'
+        $gcc = Join-Path $mingwBin 'gcc.exe'
+        $make = Join-Path $mingwBin 'mingw32-make.exe'
+        if ((Capture $qmake @('-query','QT_VERSION')) -cne $qtVersion) { throw 'Unexpected Qt version in the toolchain cache.' }
+        $qtPrefix = Capture $qmake @('-query','QT_INSTALL_PREFIX')
+        if ([IO.Path]::GetFullPath($qtPrefix).TrimEnd('\') -ne $qtRoot) { throw "Qt installation prefix does not match the cache directory: $qtPrefix" }
+        if ((Capture $gcc @('-dumpfullversion','-dumpversion')) -cne '8.1.0' -or (Capture $gcc @('-dumpmachine')) -cne 'x86_64-w64-mingw32') { throw 'Unexpected MinGW compiler version or target architecture.' }
+        Step 'Generating revision header'
+        if (Test-Path -LiteralPath (Join-Path $RepoDir 'src\svn_revision.h')) { Write-Warning 'An existing src\svn_revision.h may take precedence over the generated header. It will not be overwritten.' }
+        [IO.File]::WriteAllText((Join-Path $workDir 'svn_revision.h'),"#define SVN_REVISION `"$revision`"`r`n",[Text.Encoding]::ASCII)
+        Step 'Configuring and compiling SMPlayer out of source'
+        $include = $workDir.Replace('\','/')
+        $qmakeArgs = @('-spec','win32-g++',(Join-Path $RepoDir 'src\smplayer.pro'),"INCLUDEPATH+=$include",'CONFIG+=release','CONFIG-=debug','CONFIG-=debug_and_release')
+        if ($Portable) { $qmakeArgs += 'DEFINES+=PORTABLE_APP' }
+        Run $qmake $qmakeArgs
+        Run $make @("-j$Jobs")
+        $compiled = Join-Path $workDir 'release\smplayer.exe'
+        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { $compiled = Join-Path $workDir 'smplayer.exe' }
+        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { throw 'Compiled smplayer.exe was not found.' }
+        Step 'Compiling simple_web_server.exe'
+        $webRoot = Join-Path $RepoDir 'webserver'
+        $sources = @(Get-ChildItem -LiteralPath $webRoot -Filter '*.c' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+        if ($sources.Count -eq 0) { throw 'No webserver C sources were found.' }
+        $webExe = Join-Path $workDir 'simple_web_server.exe'
+        Run $gcc (@('-O2',"-I$webRoot") + $sources + @('-o',$webExe,'-lws2_32'))
+        Assert-Files $workDir @('simple_web_server.exe')
+        Step 'Preparing application distribution'
+        New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+        $publishStage = Join-Path $DistDir ('.staging-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $publishStage | Out-Null
+        Copy-Item -LiteralPath $compiled -Destination (Join-Path $publishStage 'smplayer.exe')
+        Copy-Item -LiteralPath $webExe -Destination $publishStage
+        # Deploy to an ASCII build path: older Qt tools can mishandle Unicode arguments.
+        $deploy = Join-Path $workDir 'deploy'
+        New-Item -ItemType Directory -Path $deploy | Out-Null
+        Copy-Item -LiteralPath $compiled -Destination (Join-Path $deploy 'smplayer.exe')
+        Run (Join-Path $qtBin 'windeployqt.exe') @('--release','--no-translations','--compiler-runtime','--dir',$deploy,(Join-Path $deploy 'smplayer.exe'))
+        Get-ChildItem -LiteralPath $deploy -Force | Copy-Item -Destination $publishStage -Recurse -Force
+        foreach ($dll in @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','Qt5Svg.dll','Qt5DBus.dll','libEGL.dll','libGLESv2.dll','d3dcompiler_47.dll','opengl32sw.dll')) {
+            $destination = Join-Path $publishStage $dll
+            if (-not (Test-Path -LiteralPath $destination)) { Copy-Optional (Join-Path $qtBin $dll) $publishStage }
+        }
+        foreach ($dll in @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) { Copy-Item -LiteralPath (Join-Path $mingwBin $dll) -Destination $publishStage -Force }
+        $plugins = [ordered]@{
+            platforms = @('qwindows.dll')
+            styles = @('qwindowsvistastyle.dll')
+            iconengines = @('qsvgicon.dll')
+            bearer = @('qgenericbearer.dll')
+            imageformats = @('qgif.dll','qicns.dll','qico.dll','qjpeg.dll','qsvg.dll','qtga.dll','qtiff.dll','qwbmp.dll','qwebp.dll')
+        }
+        foreach ($group in $plugins.Keys) {
+            foreach ($dll in $plugins[$group]) {
+                $from = Join-Path $qtRoot "plugins\$group\$dll"
+                if (Test-Path -LiteralPath $from -PathType Leaf) {
+                    $to = Join-Path $publishStage $group
+                    New-Item -ItemType Directory -Path $to -Force | Out-Null
+                    Copy-Item -LiteralPath $from -Destination $to -Force
+                }
+            }
+        }
+        Step 'Compiling and copying translations'
+        $transTemp = Join-Path $workDir 'translations'
+        $transDst = Join-Path $publishStage 'translations'
+        New-Item -ItemType Directory -Path $transTemp,$transDst | Out-Null
+        $tsFiles = @(Get-ChildItem -LiteralPath (Join-Path $RepoDir 'src\translations') -Filter '*.ts' -File | Sort-Object Name)
+        if ($tsFiles.Count -eq 0) { throw 'No SMPlayer translation sources were found.' }
+        foreach ($ts in $tsFiles) {
+            $qm = Join-Path $transTemp ($ts.BaseName + '.qm')
+            Run (Join-Path $qtBin 'lrelease.exe') @('-silent',$ts.FullName,'-qm',$qm)
+            if (-not (Test-Path -LiteralPath $qm -PathType Leaf)) { throw "Translation output missing: $qm" }
+        }
+        Get-ChildItem -LiteralPath $transTemp -Filter '*.qm' -File | Copy-Item -Destination $transDst
+        foreach ($dir in @((Join-Path $qtRoot 'translations'),(Join-Path $RepoDir 'qt-translations'))) {
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+                Get-ChildItem -LiteralPath $dir -Filter 'qt*.qm' -File | Copy-Item -Destination $transDst -Force
+            }
+        }
+        $shortcutFiles = @()
+        foreach ($dir in @((Join-Path $RepoDir 'src\shortcuts'),(Join-Path $RepoDir 'shortcuts'))) {
+            if (Test-Path -LiteralPath $dir -PathType Container) { $shortcutFiles += @(Get-ChildItem -LiteralPath $dir -Filter '*.keys' -File) }
+        }
+        if ($shortcutFiles.Count -gt 0) {
+            $target = Join-Path $publishStage 'shortcuts'
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+            $shortcutFiles | Copy-Item -Destination $target -Force
+        } else { Write-Warning 'No default shortcut presets were found.' }
+        # Preserve source notices alongside the build; redistribution requires more than notices alone.
+        foreach ($notice in (Get-ChildItem -LiteralPath $RepoDir -Filter 'Copying*.txt' -File)) { Copy-Item -LiteralPath $notice.FullName -Destination $publishStage }
+        if ($IncludeLegacyOpenSsl -and -not $OpenSslDir) {
+            try {
+                $sslCache = Join-Path $BaseDir 'OpenSSL-1.1'
+                $sslFiles = @('libcrypto-1_1-x64.dll','libssl-1_1-x64.dll')
+                if (-not (Test-Path -LiteralPath $sslCache)) {
+                    $python = Ensure-Aqt
+                    $sslStage = Join-Path $workDir 'ssl-stage'
+                    New-Item -ItemType Directory -Path $sslStage | Out-Null
+                    Step 'Checking legacy OpenSSL availability on Qt mirrors'
+                    $tools = (Capture $python @('-m','aqt','list-tool','windows','desktop')) -split '\s+'
+                    $found = $false
+                    foreach ($tool in @('tools_openssl_x64','tools_openssl')) {
+                        if ($tool -notin $tools) { continue }
+                        $variants = (Capture $python @('-m','aqt','list-tool','windows','desktop',$tool)) -split '\s+'
+                        $variant = 'qt.tools.openssl.win_x64'
+                        if ($variant -notin $variants) { continue }
+                        Run $python @('-m','aqt','install-tool','-O',$sslStage,'windows','desktop',$tool,$variant)
+                        $pairs = @(Get-ChildItem -LiteralPath $sslStage -Filter $sslFiles[0] -File -Recurse | Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName $sslFiles[1]) -PathType Leaf })
+                        if ($pairs.Count -ne 1) { throw 'No unique matching OpenSSL 1.1 x64 DLL pair was found.' }
+                        $sslReady = Join-Path $workDir 'ssl-ready'
+                        New-Item -ItemType Directory -Path $sslReady | Out-Null
+                        foreach ($dll in $sslFiles) { Copy-Item -LiteralPath (Join-Path $pairs[0].DirectoryName $dll) -Destination $sslReady }
+                        [IO.Directory]::Move($sslReady,$sslCache)
+                        $found = $true
+                        break
+                    }
+                    if (-not $found) { throw 'The expected legacy OpenSSL x64 tool is not available on the Qt mirrors.' }
+                }
+                Assert-Files $sslCache $sslFiles
+                $OpenSslDir = $sslCache
+            } catch { Write-Warning "Optional legacy OpenSSL provisioning did not succeed: $($_.Exception.Message)" }
+        }
+        if ($OpenSslDir) {
+            foreach ($dll in @('libcrypto-1_1-x64.dll','libssl-1_1-x64.dll')) { Copy-Item -LiteralPath (Join-Path $OpenSslDir $dll) -Destination $publishStage }
+            Write-Warning 'Legacy OpenSSL 1.1 is end-of-life; use only where necessary and do not assume secure HTTPS.'
+        } else { Write-Warning 'Legacy OpenSSL 1.1 DLLs are not bundled; Qt HTTPS-dependent features may be unavailable.' }
+        if ($MpvDir) {
+            $target = Join-Path $publishStage 'mpv'
+            New-Item -ItemType Directory -Path $target | Out-Null
+            Get-ChildItem -LiteralPath $MpvDir -Force | Copy-Item -Destination $target -Recurse -Force
+            Assert-Files $target @('mpv.exe')
+        } else { Write-Warning 'No playback engine bundled. Configure an existing mpv/MPlayer executable or supply -MpvDir.' }
+        Assert-Files $publishStage @('smplayer.exe','simple_web_server.exe','Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
+        if ($null -ne $sourceStatus) {
+            $statusAfter = Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')
+            if ($statusAfter -cne $sourceStatus) { Write-Warning 'Git working-tree status changed during the build. Inspect git status; no changes have been discarded.' }
+        }
+        $hash = (Get-FileHash -LiteralPath (Join-Path $publishStage 'smplayer.exe') -Algorithm SHA256).Hash
+        $manifest = @("Source: $RepoDir","Git commit: $commit","Revision: $revision","Edition: $edition","Qt: $qtVersion","MinGW: 8.1.0 x64","smplayer.exe SHA-256: $hash")
+        [IO.File]::WriteAllLines((Join-Path $publishStage 'build-info.txt'),[string[]]$manifest,[Text.Encoding]::UTF8)
+        $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'
+        $outDir = Join-Path $DistDir $stamp
+        if (Test-Path -LiteralPath $outDir) { $outDir = Join-Path $DistDir ($stamp + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)) }
+        [IO.Directory]::Move($publishStage,$outDir)
+        $publishStage = ''
+        Step 'Build succeeded'
+        Write-Host "Output: $outDir" -ForegroundColor Green
+        Write-Host "SHA-256: $hash"
+        $exitCode = 0
+    } finally { Pop-Location }
+} catch {
+    Write-Host "`n[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    Write-Verbose ($_ | Out-String)
+} finally {
+    foreach ($path in @($publishStage,$workDir,$cloneStage)) {
+        if ($path -and (Test-Path -LiteralPath $path)) {
+            try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning "Could not remove temporary directory '$path': $($_.Exception.Message)" }
+        }
+    }
+    if ($null -ne $cacheLock) { $cacheLock.Dispose() }
+    $env:Path = $originalPath
+    foreach ($name in $qtEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name,$qtEnvironment[$name],'Process') }
+    [Net.ServicePointManager]::SecurityProtocol = $originalTls
+    if (-not $NoPause -and -not $cancelled -and -not [Console]::IsInputRedirected) { [void](Read-Host 'Press Enter to exit') }
+}
+exit $exitCode
