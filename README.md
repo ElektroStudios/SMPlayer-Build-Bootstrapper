@@ -201,7 +201,9 @@ This repository includes project-specific instructions and skills for AI-assiste
 - [`.agents/skills/smplayer-build-bootstrapper/`](.agents/skills/smplayer-build-bootstrapper/): project skill and technical references for Codex and compatible agents.
 - [`.claude/skills/smplayer-build-bootstrapper/`](.claude/skills/smplayer-build-bootstrapper/): synchronized equivalent skill for Claude Code.
 
-The guidance covers Windows PowerShell compatibility, source acquisition, dependency provisioning, Qt/MinGW toolchain compatibility, cache and download integrity, build and deployment, regression verification, and release preparation. Future toolchain design requirements are distinguished from implemented features. Both skill copies must be kept synchronized.
+The guidance covers Windows PowerShell compatibility, source acquisition, dependency provisioning, Qt/MinGW toolchain compatibility, cache and download integrity, build and deployment, regression verification, and release preparation. 
+
+Future toolchain design requirements are distinguished from implemented features. Both skill copies must be kept synchronized.
 
 These files are for contributors and AI agents only. They are not required to run the standalone build script and do not introduce additional runtime dependencies.
 
