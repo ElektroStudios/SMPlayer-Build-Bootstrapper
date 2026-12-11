@@ -80,7 +80,7 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 
 ### Optional command-line parameters
 
-| Parameter&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
+| Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
 | --- | --- |
 | `-RepoDir <path>` | Build an existing SMPlayer checkout. |
 | `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `smplayer-build` beside the source. |
