@@ -2,9 +2,9 @@
 
 ## Overview
 
-This repository provides `bootstrap_and_build_interactive.ps1`, a standalone, interactive PowerShell script designed to automate the acquisition, environment setup, compilation and application deployment of [SMPlayer](https://github.com/smplayer-dev/smplayer) for 64-bit Windows.
+This repository provides `bootstrap_and_build_interactive.ps1`, a standalone, interactive PowerShell script designed to automate the entire [SMPlayer](https://github.com/smplayer-dev/smplayer) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and deploying its required runtime files.
 
-Download and run the script on its own: it clones the official SMPlayer `master` branch if a local source checkout is not available. Alternatively, place it in an existing SMPlayer repository root or specify `-RepoDir` to build a particular checkout.
+You can download and run the script on its own: it automatically clones the official SMPlayer `master` branch if no local source checkout is available beside it. Alternatively, place it in an existing SMPlayer repository root or specify `-RepoDir` to build that particular checkout.
 
 It complements the official [`compile_windows2.cmd`](https://github.com/smplayer-dev/smplayer/blob/master/compile_windows2.cmd) and builds upon the PowerShell build script originally submitted in [PR #1452](https://github.com/smplayer-dev/smplayer/pull/1452).
 
