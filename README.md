@@ -181,8 +181,6 @@ SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not
 
 ## Testing & Known Limitations
 
-This is the initial standalone adaptation of the PowerShell build script. End-to-end testing on a clean Windows installation and on an existing developer workstation is still required before considering it validated.
-
 - **Windows Server Core and stripped-down Windows installations:** Not supported. Automatic WinGet setup depends on supported Windows App Installer and AppX/MSIX infrastructure.
 - **Architecture:** Targets x64 only. No x86 or ARM64 toolchain is provisioned.
 - **Legacy toolchain:** Qt 5.15.2 and MinGW 8.1.0 are deliberately retained from the original build script. They are old versions, and compatibility with future upstream commits or mirror changes is not guaranteed. The script is not a bit-for-bit reproducible build system.
