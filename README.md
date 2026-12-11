@@ -16,7 +16,7 @@ Rather than repeating the same environment setup and build commands every time, 
 
 My goal is a convenient and repeatable build experience that is not tailored exclusively to my development environment. This independent repository provides a place to maintain the script and make it available to other users regardless of the status of the original upstream contribution.
 
-See also my [OpenHashTab-Build-Bootstrapper](https://github.com/ElektroStudios/OpenHashTab-Build-Bootstrapper) project for a similar approach to Windows build automation.
+See also my other [Build Bootstrapper projects](https://github.com/ElektroStudios?tab=repositories&q=Bootstrapper) for a similar approach to Windows build automation.
 
 ## Screenshots
 
