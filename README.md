@@ -1,3 +1,5 @@
+![SMPlayer](./images/banner.png)
+
 # SMPlayer Interactive Build Bootstrapper
 
 ## Overview
@@ -212,3 +214,5 @@ The script is provided as-is. Review it before running it, particularly when all
 ## License
 
 This project is licensed under the **MIT License** (`MIT`). See the [LICENSE](LICENSE) file for details.
+
+The SMPlayer banner (`images/banner.png`) is a cropped adaptation of an [image published by SerwerWeb.pl](https://serwerweb.pl/en/2021/09/27/smplayer-instalacja-u-ubuntu/) ([original image](https://serwerweb.pl/wp-content/uploads/2021/09/SMPlayer-media-player.jpg)) and incorporates the SMPlayer logo. The original artwork's authorship and reuse terms have not been established. Third-party artwork and branding are not covered by this repository's MIT license; any applicable copyright and trademark rights remain with their respective holders.
