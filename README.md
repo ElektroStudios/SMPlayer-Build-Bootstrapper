@@ -192,6 +192,19 @@ This is the initial standalone adaptation of the PowerShell build script. End-to
 
 Further testing and contributions are welcome.
 
+## AI Agent Support
+
+This repository includes project-specific instructions and skills for AI-assisted development, code review, maintenance, documentation and testing.
+
+- [`AGENTS.md`](AGENTS.md): shared engineering instructions and mandatory project skill for Codex and compatible agents.
+- [`CLAUDE.md`](CLAUDE.md): Claude Code entry point for the same shared instructions.
+- [`.agents/skills/smplayer-build-bootstrapper/`](.agents/skills/smplayer-build-bootstrapper/): project skill and technical references for Codex and compatible agents.
+- [`.claude/skills/smplayer-build-bootstrapper/`](.claude/skills/smplayer-build-bootstrapper/): synchronized equivalent skill for Claude Code.
+
+The guidance covers Windows PowerShell compatibility, source acquisition, dependency provisioning, Qt/MinGW toolchain compatibility, cache and download integrity, build and deployment, regression verification, and release preparation. Future toolchain design requirements are distinguished from implemented features. Both skill copies must be kept synchronized.
+
+These files are for contributors and AI agents only. They are not required to run the standalone build script and do not introduce additional runtime dependencies.
+
 ## Disclaimer
 
 This is an independent community tool created to provide an optional, convenient way to build SMPlayer locally. It is not officially affiliated with, endorsed by, or maintained by the SMPlayer project. SMPlayer and its third-party dependencies remain the property of their respective authors and are subject to their own licenses.

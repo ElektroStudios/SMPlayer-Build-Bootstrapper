@@ -1,0 +1,30 @@
+# Repository baseline and contracts
+
+## Project boundaries
+
+- Repository: https://github.com/ElektroStudios/SMPlayer-Build-Bootstrapper
+- Upstream source: https://github.com/smplayer-dev/smplayer (`master`).
+- Historical upstream contribution: https://github.com/smplayer-dev/smplayer/pull/1452 (`compile_windows3.ps1`).
+- Related design precedent: https://github.com/ElektroStudios/OpenHashTab-Build-Bootstrapper. Borrow principles, not unrelated MSVC/WiX or other projects' requirements.
+- Main entry point: `bootstrap_and_build_interactive.ps1`; accompanying `README.md`, `LICENSE`, `.gitignore`, screenshots and agent instructions. This is not a VB.NET, WinForms or .NET solution and no automated test project is present in the supplied baseline.
+- Maintain the script as a standalone distributable file, not dependent on the agent folders or other repository files at runtime. Agent files are development guidance only.
+- The inspected attachment declares version 1.1 and MIT licensing for the bootstrapper. Do not transfer that license to upstream source or dependencies. Check actual versions and license notices before editing release metadata.
+
+## Supported behavior
+
+- Windows x64, Windows PowerShell 5.1, interactive console by default. Windows 10/11 with working AppX/MSIX and supported WinGet where provisioning needs it. Windows Server Core and stripped-down systems are outside the documented scope.
+- Standalone mode: script beside a `smplayer` subdirectory; clone or reuse official master. Existing-checkout mode: script in the upstream root or explicit `-RepoDir`, build as-is (including source archives). Working directory is not the default source selector.
+- `-DistDir` and `-BaseDir` select output and toolchain cache; defaults `smplayer-build` and `smplayer-toolchain` are siblings of source. Roots must be distinct and non-nested. Source and toolchain paths have restrictions from legacy tools (ASCII, no spaces or prohibited metacharacters).
+- `-Portable` is Boolean (default true), adds `PORTABLE_APP`; `-Portable:$false` selects standard executable, not an installer. `-Jobs` controls make parallelism (valid range in current script 1..1024). Do not turn `-NoPause` into confirmation bypass; `-AssumeYes` is separate.
+- `-NoInstall` disables missing prerequisite installation, not authorized source clone/update. `-UpdateSource` applies only to standalone mode and is explicit, never implicit.
+- `-IncludeLegacyOpenSsl` and `-OpenSslDir` handle optional OpenSSL 1.1; `-MpvDir` copies an existing trusted mpv distribution. Do not automatically download playback engines, themes, skins, yt-dlp or installers unless requested. Keep obsolete TLS libraries opt-in, not a recommendation for secure HTTPS.
+
+## Current implementation (verify on every relevant change)
+
+The attached script uses Qt 5.15.2 `win64_mingw81`, MinGW 8.1.0 x64, aqtinstall 3.3.0, compatible Python 3.9–3.13 x64 and uv. These are observed baseline selections, not upstream minimum requirements or permanent mandates. The `aqt` installer obtains the Qt and matching MinGW tool packages from the Qt distribution infrastructure. `Qt-5.15.2` and `MinGW-8.1.0` are existing cache directory names, not a dynamic ABI-aware cache scheme. It currently does not discover arbitrary preinstalled Qt/MinGW kits or query WinLibs releases. UPX is not used or provisioned. Do not confuse proposed discovery, verification, cache or compression rules with implemented runtime features.
+
+Flow: validate host/paths and options -> display settings -> confirm -> lock cache -> acquire/validate source -> capture Git revision/status -> provision missing kits -> verify required files and selected versions -> isolate PATH and Qt environment -> out-of-source qmake/make and GCC builds -> deploy runtime and plugins -> translations, shortcuts, notices and optional components -> validate output and write build information -> publish unique timestamped directory -> restore process environment and release resources.
+
+Outputs: `smplayer.exe`, `simple_web_server.exe`, matching Qt/MinGW libraries, `qt.conf`, `platforms/qwindows.dll`, translations, applicable shortcuts/notices, `build-info.txt` and optional files. The recorded SHA-256 is for the generated SMPlayer executable, not a claim that all dependency archives received independent SHA-256 verification. Output is the frontend and runtime files, not a complete official distribution or NSIS installer. Actual media playback requires a compatible external engine.
+
+Read the current script and README before changing these contracts. Keep examples, version statements and requirements aligned with verified behavior; do not duplicate changing constants across agent instructions as normative requirements.

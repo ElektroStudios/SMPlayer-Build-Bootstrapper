@@ -1,0 +1,18 @@
+# Native compilation and application deployment
+
+## Build sequence and outputs
+
+- Keep the revision header and qmake artifacts outside the source tree. Use the selected qmake with `win32-g++`, release configuration, the temporary include path and optional `PORTABLE_APP`; preserve the target architecture. Run selected `mingw32-make` with validated jobs. Validate the actual generated executable, not only exit code.
+- Compile `simple_web_server.exe` with selected GCC, deterministic source enumeration and required Winsock linkage. Missing required source or output is fatal. Avoid changes to upstream sources or automatic edits of `.pro` to mask incompatible requirements.
+- Use ASCII-compatible work paths for legacy Qt tools. Separate deployment staging from source/build and final output. Use the selected qmake paths and selected kit; do not copy arbitrary files from PATH or mutate global Qt configuration.
+
+## Qt deployment invariants
+
+- Verify qmake `QT_VERSION`, `QT_INSTALL_PREFIX`, `QT_INSTALL_PLUGINS` and `QT_INSTALL_BINS`; prefix must match selected kit. Unexpected deployment paths trigger the documented explicit deployment path rather than silently using unrelated plugins.
+- Run selected `windeployqt --release --no-translations --compiler-runtime --dir ...` when paths permit. Capture combined diagnostic streams and exit code. Only exit 1 with the exact platform-plugin discovery diagnostic `Unable to find the platform plugin.` permits the historical fallback; unrelated failures must stay fatal. Do not skip deployment or turn any failure into success.
+- Explicit deployment stages matching Qt and MinGW DLLs and plugin groups from the selected kits. `platforms/qwindows.dll` and required runtime DLLs must exist. `Complete-ManualDeployment` traverses PE imports iteratively with exact selected `objdump.exe`, checks x64 PE format and import names, resolves dependencies against deployment root, selected bins and Windows system directory; recognizes API-set contracts. Unresolved imports fail. Do not copy Windows system DLLs or broaden to arbitrary PATH.
+- Current explicit deployment uses static import checking for the fallback path; it is not proof of all dynamic imports, plugin loading, runtime compatibility or operation on another Windows release. Any expanded validation must respect Windows API-set and loader semantics. Keep the app-local `qt.conf` with relative runtime plugin, translation and QML paths; do not confuse it with toolchain `bin/qt.conf` used for kit relocation.
+- Compile translations with selected `lrelease` into a temporary directory, copy applicable Qt language translations, shortcut presets and upstream notices. Distinguish required output from optional files; never quietly omit required outputs. Preserve the user's optional OpenSSL and mpv behavior. Do not advertise secure HTTPS with EOL OpenSSL or a complete player distribution without an engine.
+- Validate required files before publishing, write `build-info.txt` with source/commit/revision, edition, toolchain and executable SHA-256 as supported by current code, and publish a fresh timestamped directory. Do not claim a source-independent installer or bit-for-bit reproducible output.
+
+For deployment regressions, inspect the exact selected Qt version's implementation: https://github.com/qt/qttools/blob/v5.15.2/src/windeployqt/main.cpp. Do not assume Qt 6 deployment options or discovery logic are supported by Qt 5.
