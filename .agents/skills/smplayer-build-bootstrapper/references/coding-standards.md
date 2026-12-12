@@ -20,9 +20,13 @@
 - Use `-LiteralPath` where available; for APIs without it use validated paths and literal-safe .NET methods. Do not pass untrusted paths through wildcard expansion. Use `Join-Path` rather than hand-building path separators. Preserve path semantics in qmake arguments and any generated metadata.
 - Keep process-scoped PATH, TLS, Qt and uv changes local and restore prior values (including unset) in `finally`. Refresh PATH only when needed; never permanently rewrite user/machine PATH. Do not leak credentials, tokens or local private paths into public artifacts.
 - Dispose locks and restore pushed locations on every exit. Clean only paths/processes explicitly owned by the current operation. Preserve primary errors when cleanup also fails; surface cleanup failures separately.
-- Preserve Y/N confirmation before provisioning, success/failure/cancellation exit behavior, redirected input handling and final pause semantics. `-AssumeYes` skips confirmation and `-NoPause` skips the final pause. Do not introduce unattended prompts or forcibly close external processes.
+- Preserve Y/N confirmation before provisioning, success/failure/cancellation exit behavior, redirected input handling and final pause semantics. Only explicit selection can start a build. `-AssumeYes` requires a selector and skips confirmation and `-NoPause` skips the final pause. Do not introduce unattended prompts or forcibly close external processes.
 - No incidental dependency upgrades, global installs, package migrations, broad redesigns or weakened validation. Fix root causes with narrowly scoped recovery for verified recoverable conditions; document and test exceptions.
 
 ## Console presentation
 
 Preserve the current `Step` convention (a blank line before the `=== ... ===` heading), aligned configuration labels, existing Y/N prompt layout, readable success/error summaries and final pause behavior. Avoid redundant blank lines, doubled headings, misleading install notices, cursor manipulation or incidental cosmetic churn. Keep progress output legible and preserve native exit codes when merging diagnostic streams. Review both success and failure transcripts after any console-output change; do not import formatting assumptions from unrelated repositories.
+
+## Console input
+
+Read an entire line with `Read-Host`. Wait for Enter before acting on a menu selection or Y/N confirmation. Reject blank input and invalid or multiple choices. Never use a default or act on a single keystroke. Keep 0 as an explicit exit. Print one blank line after each response and avoid a second separator when a stage follows. Test the menu in a terminal, including editing a choice before pressing Enter.

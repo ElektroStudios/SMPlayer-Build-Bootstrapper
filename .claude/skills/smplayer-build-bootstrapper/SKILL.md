@@ -1,6 +1,6 @@
 ---
 name: smplayer-build-bootstrapper
-description: Maintain and review the standalone SMPlayer Windows PowerShell 5.1 build bootstrapper, including Git source acquisition, Qt and MinGW compatibility, GCC and Binutils discovery, WinGet/Python/uv/aqtinstall provisioning, cache integrity, native compilation, deployment, regression verification, documentation and releases.
+description: Maintain and review the standalone SMPlayer Windows PowerShell 5.1 build bootstrapper, including explicit Portable, Standard and Both target selection, Git source acquisition, Qt and MinGW compatibility, GCC and Binutils discovery, WinGet/Python/uv/aqtinstall provisioning, cache integrity, native compilation, deployment, regression verification, documentation and releases.
 ---
 # SMPlayer Build Bootstrapper engineering protocol
 

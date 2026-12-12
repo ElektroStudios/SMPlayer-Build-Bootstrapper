@@ -1,5 +1,5 @@
 ﻿<#PSScriptInfo
-.VERSION 1.1
+.VERSION 1.2
 #>
 
 # Copyright 2026 ElektroStudios
@@ -23,13 +23,17 @@
 .PARAMETER BaseDir
     Toolchain cache. Defaults to smplayer-toolchain beside the source.
 .PARAMETER Portable
-    Build with PORTABLE_APP enabled (default: true). False builds the standard executable.
+    Legacy Boolean selector. True selects Portable and false selects Standard.
+    Do not combine with -Target.
+.PARAMETER Target
+    Portable, Standard or Both. Omit both selectors to display the menu.
+    Both builds separate distributions under a single timestamped directory.
 .PARAMETER UpdateSource
     Fast-forward a clean, official standalone clone on master. Never resets local changes.
 .PARAMETER NoInstall
     Do not install missing tools. Source cloning and updating are still allowed.
 .PARAMETER AssumeYes
-    Skip the initial Y/N confirmation for automation.
+    Skip confirmation. Requires an explicit -Target or -Portable value.
 .PARAMETER NoPause
     Skip the final console pause.
 .PARAMETER Jobs
@@ -52,7 +56,7 @@ param(
     [string] $RepoDir = '',
     [string] $DistDir = '',
     [string] $BaseDir = '',
-    [bool] $Portable = $true,
+    [bool] $Portable,
     [switch] $UpdateSource,
     [switch] $NoInstall,
     [switch] $AssumeYes,
@@ -60,7 +64,8 @@ param(
     [ValidateRange(1,1024)] [int] $Jobs = [Environment]::ProcessorCount,
     [switch] $IncludeLegacyOpenSsl,
     [string] $OpenSslDir = '',
-    [string] $MpvDir = ''
+    [string] $MpvDir = '',
+    [ValidateSet('Portable','Standard','Both')] [string] $Target
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -75,15 +80,32 @@ $sourceUrl = 'https://github.com/smplayer-dev/smplayer.git'
 $qtVersion = '5.15.2'
 $aqtVersion = '3.3.0'
 $workDir = ''
-$publishStage = ''
 $cloneStage = ''
 $cacheLock = $null
 $exitCode = 1
 $cancelled = $false
 $script:aqtPython = ''
 
+# Read a complete line so users can edit the choice before pressing Enter.
+function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
+    while ($true) {
+        $line = Read-Host $Prompt
+        if ($null -eq $line) { throw 'Input ended before a choice was submitted.' }
+        $choice = $line.Trim()
+        Write-Host ''
+        if ($choice -in $Allowed) {
+            $script:MenuGapWritten = $true
+            return $choice
+        }
+        Write-Host ("Enter one of the following options: {0}." -f ($Allowed -join ', ')) -ForegroundColor Yellow
+    }
+}
+
 function Step([string] $Message) {
-    Write-Host "`n=== $Message ===" -ForegroundColor Cyan
+    # The prompt already printed the separator before the next stage.
+    if (-not (Get-Variable -Name MenuGapWritten -Scope Script -ValueOnly -ErrorAction Ignore)) { Write-Host '' }
+    $script:MenuGapWritten = $false
+    Write-Host "=== $Message ===" -ForegroundColor Cyan
 }
 
 # Native stdout is displayed rather than leaked into a function's return value.
@@ -136,6 +158,7 @@ function Register-AppInstaller {
     }
 }
 function Ensure-WinGet {
+    $ProgressPreference = 'SilentlyContinue'
     Refresh-Path
     $exe = Find-WorkingWinGet
     if ($exe) { return $exe }
@@ -154,7 +177,11 @@ function Ensure-WinGet {
             throw 'PSGallery does not point to the official PowerShell Gallery.'
         }
         $provider = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' } | Select-Object -First 1
-        if ($null -eq $provider) { Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force | Out-Null }
+        if ($null -eq $provider) {
+            Write-Host 'Installing the NuGet package provider for the current user...'
+            Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force | Out-Null
+        }
+        Write-Host 'Downloading Microsoft.WinGet.Client from the PowerShell Gallery...'
         Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false
         $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
     }
@@ -162,6 +189,7 @@ function Ensure-WinGet {
     Import-Module $module.Path -ErrorAction Stop
     $repair = Get-Command 'Microsoft.WinGet.Client\Repair-WinGetPackageManager' -ErrorAction Stop
     if (-not $repair.Parameters.ContainsKey('Latest')) { throw 'Microsoft.WinGet.Client does not support -Latest; update the module and retry.' }
+    Write-Host 'Restoring WinGet with Microsoft.WinGet.Client...'
     & $repair -Latest -ErrorAction Stop | Out-Host
     Refresh-Path
     $exe = Find-WorkingWinGet
@@ -415,21 +443,187 @@ function Complete-ManualDeployment([string] $Target, [string] $QtBin, [string] $
     Write-Host "Validated x64 PE imports for $($visited.Count) deployed binaries."
 }
 
+# One qmake tree per edition prevents stale Makefiles and objects crossing builds.
+function Build-Edition([ValidateSet('Portable','Standard')] [string] $Edition, [string] $PublishStage) {
+    $buildDir = Join-Path $workDir $Edition
+    New-Item -ItemType Directory -Path $buildDir | Out-Null
+    Push-Location -LiteralPath $buildDir
+    try {
+        Step "Compiling SMPlayer - $Edition"
+        Copy-Item -LiteralPath (Join-Path $workDir 'svn_revision.h') -Destination $buildDir
+        $include = $buildDir.Replace('\','/')
+        $qmakeArgs = @('-spec','win32-g++',(Join-Path $RepoDir 'src\smplayer.pro'),"INCLUDEPATH+=$include",'CONFIG+=release','CONFIG-=debug','CONFIG-=debug_and_release')
+        if ($Edition -eq 'Portable') { $qmakeArgs += 'DEFINES+=PORTABLE_APP' }
+        Run $qmake $qmakeArgs
+        Run $make @("-j$Jobs")
+        $compiled = Join-Path $buildDir 'release\smplayer.exe'
+        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { $compiled = Join-Path $buildDir 'smplayer.exe' }
+        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { throw 'Compiled smplayer.exe was not found.' }
+    } finally { Pop-Location }
+
+    Step "Preparing distribution - $Edition"
+    Copy-Item -LiteralPath $compiled -Destination (Join-Path $PublishStage 'smplayer.exe')
+    Copy-Item -LiteralPath $webExe -Destination $PublishStage
+    # Deploy to an ASCII build path: older Qt tools can mishandle Unicode arguments.
+    $deploy = Join-Path $buildDir 'deploy'
+    New-Item -ItemType Directory -Path $deploy | Out-Null
+    Copy-Item -LiteralPath $compiled -Destination (Join-Path $deploy 'smplayer.exe')
+    $automaticDeployment = $false
+    if ($qtDeploymentPathsValid) {
+        $automaticDeployment = Invoke-QtDeployment (Join-Path $qtBin 'windeployqt.exe') $deploy (Join-Path $deploy 'smplayer.exe')
+    }
+    if ($automaticDeployment) {
+        Get-ChildItem -LiteralPath $deploy -Force | Copy-Item -Destination $PublishStage -Recurse -Force
+    } else {
+        Step 'Deploying Qt and MinGW runtimes explicitly'
+    }
+    foreach ($dll in @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','Qt5Svg.dll','Qt5DBus.dll','libEGL.dll','libGLESv2.dll','d3dcompiler_47.dll','opengl32sw.dll')) {
+        $destination = Join-Path $PublishStage $dll
+        if (-not (Test-Path -LiteralPath $destination)) { Copy-Optional (Join-Path $qtBin $dll) $PublishStage }
+    }
+    foreach ($dll in @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) { Copy-Item -LiteralPath (Join-Path $mingwBin $dll) -Destination $PublishStage -Force }
+    $plugins = [ordered]@{
+        platforms = @('qwindows.dll')
+        styles = @('qwindowsvistastyle.dll')
+        iconengines = @('qsvgicon.dll')
+        bearer = @('qgenericbearer.dll')
+        imageformats = @('qgif.dll','qicns.dll','qico.dll','qjpeg.dll','qsvg.dll','qtga.dll','qtiff.dll','qwbmp.dll','qwebp.dll')
+    }
+    foreach ($group in $plugins.Keys) {
+        foreach ($dll in $plugins[$group]) {
+            $from = Join-Path $qtRoot "plugins\$group\$dll"
+            if (Test-Path -LiteralPath $from -PathType Leaf) {
+                $to = Join-Path $PublishStage $group
+                New-Item -ItemType Directory -Path $to -Force | Out-Null
+                Copy-Item -LiteralPath $from -Destination $to -Force
+            }
+        }
+    }
+    # Resolve runtime paths relative to smplayer.exe, including when the
+    # unpatched Qt5Core.dll is copied directly from the relocated kit.
+    [IO.File]::WriteAllText((Join-Path $PublishStage 'qt.conf'),"[Paths]`r`nPrefix=.`r`nPlugins=.`r`nTranslations=translations`r`nQml2Imports=qml`r`n",[Text.Encoding]::ASCII)
+    if (-not $automaticDeployment) {
+        Assert-Files $PublishStage @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll')
+        Complete-ManualDeployment $PublishStage $qtBin $mingwBin
+    }
+    $transDst = Join-Path $PublishStage 'translations'
+    New-Item -ItemType Directory -Path $transDst | Out-Null
+    Get-ChildItem -LiteralPath $transTemp -Filter '*.qm' -File | Copy-Item -Destination $transDst
+    foreach ($dir in @((Join-Path $qtRoot 'translations'),(Join-Path $RepoDir 'qt-translations'))) {
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            Get-ChildItem -LiteralPath $dir -Filter 'qt*.qm' -File | Copy-Item -Destination $transDst -Force
+        }
+    }
+    $shortcutFiles = @()
+    foreach ($dir in @((Join-Path $RepoDir 'src\shortcuts'),(Join-Path $RepoDir 'shortcuts'))) {
+        if (Test-Path -LiteralPath $dir -PathType Container) { $shortcutFiles += @(Get-ChildItem -LiteralPath $dir -Filter '*.keys' -File) }
+    }
+    if ($shortcutFiles.Count -gt 0) {
+        $copyDir = Join-Path $PublishStage 'shortcuts'
+        New-Item -ItemType Directory -Path $copyDir -Force | Out-Null
+        $shortcutFiles | Copy-Item -Destination $copyDir -Force
+    } else { Write-Warning 'No default shortcut presets were found.' }
+    # Preserve source notices alongside the build; redistribution requires more than notices alone.
+    foreach ($notice in (Get-ChildItem -LiteralPath $RepoDir -Filter 'Copying*.txt' -File)) { Copy-Item -LiteralPath $notice.FullName -Destination $PublishStage }
+    if ($OpenSslDir) {
+        foreach ($dll in @('libcrypto-1_1-x64.dll','libssl-1_1-x64.dll')) { Copy-Item -LiteralPath (Join-Path $OpenSslDir $dll) -Destination $PublishStage }
+        Write-Warning 'Legacy OpenSSL 1.1 is end-of-life; use only where necessary and do not assume secure HTTPS.'
+    } else { Write-Warning 'Legacy OpenSSL 1.1 DLLs are not bundled; Qt HTTPS-dependent features may be unavailable.' }
+    if ($MpvDir) {
+        $copyDir = Join-Path $PublishStage 'mpv'
+        New-Item -ItemType Directory -Path $copyDir | Out-Null
+        Get-ChildItem -LiteralPath $MpvDir -Force | Copy-Item -Destination $copyDir -Recurse -Force
+        Assert-Files $copyDir @('mpv.exe')
+    } else { Write-Warning 'No playback engine bundled. Configure an existing mpv/MPlayer executable or supply -MpvDir.' }
+    Assert-Files $PublishStage @('smplayer.exe','simple_web_server.exe','qt.conf','Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
+    if ((Get-Item -LiteralPath (Join-Path $PublishStage 'smplayer.exe')).Length -eq 0) { throw "Empty executable for $Edition." }
+    $hash = (Get-FileHash -LiteralPath (Join-Path $PublishStage 'smplayer.exe') -Algorithm SHA256).Hash
+    $manifest = @("Source: $RepoDir","Git commit: $commit","Revision: $revision","Edition: $Edition","Qt: $qtVersion","MinGW: 8.1.0 x64","smplayer.exe SHA-256: $hash")
+    [IO.File]::WriteAllLines((Join-Path $PublishStage 'build-info.txt'),[string[]]$manifest,[Text.Encoding]::UTF8)
+    return $hash
+}
+
+# One same-volume rename publishes the full selection only after every edition succeeds.
+function Publish-Editions([ValidateSet('Portable','Standard','Both')] [string] $Selection) {
+    $editions = if ($Selection -eq 'Both') { @('Portable','Standard') } else { @($Selection) }
+    $hashes = [ordered]@{}
+    New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+    $stageRoot = Join-Path $DistDir ('.staging-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stageRoot | Out-Null
+    try {
+        foreach ($item in $editions) {
+            $destination = $stageRoot
+            if ($Selection -eq 'Both') {
+                $destination = Join-Path $stageRoot $item
+                New-Item -ItemType Directory -Path $destination | Out-Null
+            }
+            $hashes[$item] = Build-Edition $item $destination
+        }
+        if ($null -ne $sourceStatus) {
+            $statusAfter = Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')
+            if ($statusAfter -cne $sourceStatus) { Write-Warning 'Git working-tree status changed during the build. Inspect git status; no changes have been discarded.' }
+        }
+        $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'
+        $outDir = Join-Path $DistDir $stamp
+        if (Test-Path -LiteralPath $outDir) { $outDir = Join-Path $DistDir ($stamp + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)) }
+        [IO.Directory]::Move($stageRoot,$outDir)
+        $stageRoot = ''
+        Step 'Build succeeded'
+        foreach ($item in $editions) {
+            $published = if ($Selection -eq 'Both') { Join-Path $outDir $item } else { $outDir }
+            Write-Host "$item output: $published" -ForegroundColor Green
+            Write-Host "SHA-256: $($hashes[$item])"
+        }
+    } finally {
+        if ($stageRoot -and (Test-Path -LiteralPath $stageRoot)) {
+            try { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning "Could not remove staging directory '$stageRoot': $($_.Exception.Message)" }
+        }
+    }
+}
+
+function Read-BuildTarget {
+    Write-Host "`nSelect build target:`n" -ForegroundColor Cyan
+    Write-Host "  [1] Portable`n  [2] Standard`n  [3] Both`n`n  [0] Exit`n"
+    $choice = Read-MenuChoice 'Select an option [0-3]' ([string[]](0..3))
+    return @('','Portable','Standard','Both')[[int]$choice]
+}
+
+function Resolve-BuildTarget($Options, [bool] $Redirected) {
+    if ($Options.ContainsKey('Target') -and $Options.ContainsKey('Portable')) {
+        throw 'Specify either -Target or -Portable, not both.'
+    }
+    if ($Options.ContainsKey('Target')) {
+        switch ($Options['Target']) {
+            'Portable' { return 'Portable' }
+            'Standard' { return 'Standard' }
+            'Both' { return 'Both' }
+            default { throw 'Invalid build target.' }
+        }
+    }
+    # An omitted Boolean and an explicitly bound false select different paths.
+    if ($Options.ContainsKey('Portable')) {
+        if ($Options['Portable']) { return 'Portable' }
+        return 'Standard'
+    }
+    if ($Options['AssumeYes'] -or $Redirected) {
+        throw 'An explicit build target is required. Specify -Target Portable, -Target Standard or -Target Both.'
+    }
+    return Read-BuildTarget
+}
+
 function Confirm-Build {
     if ($AssumeYes) { return $true }
     if ([Console]::IsInputRedirected) { throw 'An interactive console is required, or specify -AssumeYes.' }
-    Write-Host 'Continue? [Y/N]: ' -ForegroundColor Yellow -NoNewline
-    while ($true) {
-        $key = [Console]::ReadKey($true)
-        if ($key.KeyChar -in @('Y','y')) { Write-Host 'Y'; return $true }
-        if ($key.KeyChar -in @('N','n')) { Write-Host 'N'; return $false }
-    }
+    return ((Read-MenuChoice 'Continue? [Y/N]' @('Y','N')) -ieq 'Y')
 }
 
 try {
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         throw 'Run this script in a 64-bit Windows PowerShell console on x64 Windows.'
     }
+    $selectedTarget = Resolve-BuildTarget $PSBoundParameters ([Console]::IsInputRedirected)
+    if (-not $selectedTarget) { $cancelled = $true; $exitCode = 0; return }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
     $standalone = -not $RepoDir -and -not (Test-Source $PSScriptRoot)
     if ($standalone -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'src\smplayer.pro'))) { throw 'The local SMPlayer source checkout is incomplete.' }
@@ -460,13 +654,12 @@ try {
     $mingwRoot = Join-Path $BaseDir 'MinGW-8.1.0'
     $qtBin = Join-Path $qtRoot 'bin'
     $mingwBin = Join-Path $mingwRoot 'bin'
-    $edition = if ($Portable) { 'Portable (PORTABLE_APP)' } else { 'Standard' }
     Step 'SMPlayer - Build configuration'
     Write-Host "Source      : $RepoDir"
     Write-Host "Source mode : $(if ($standalone) { 'Standalone' } else { 'Existing checkout' })"
     Write-Host "Toolchain   : $BaseDir (Qt $qtVersion / MinGW 8.1.0 x64)"
     Write-Host "Output      : $DistDir"
-    Write-Host "Edition     : $edition"
+    Write-Host "Target      : $selectedTarget"
     Write-Host "Jobs        : $Jobs"
     Write-Host "Update      : $UpdateSource"
     Write-Host "Install     : $(-not $NoInstall)"
@@ -565,15 +758,6 @@ try {
         Step 'Generating revision header'
         if (Test-Path -LiteralPath (Join-Path $RepoDir 'src\svn_revision.h')) { Write-Warning 'An existing src\svn_revision.h may take precedence over the generated header. It will not be overwritten.' }
         [IO.File]::WriteAllText((Join-Path $workDir 'svn_revision.h'),"#define SVN_REVISION `"$revision`"`r`n",[Text.Encoding]::ASCII)
-        Step 'Configuring and compiling SMPlayer out of source'
-        $include = $workDir.Replace('\','/')
-        $qmakeArgs = @('-spec','win32-g++',(Join-Path $RepoDir 'src\smplayer.pro'),"INCLUDEPATH+=$include",'CONFIG+=release','CONFIG-=debug','CONFIG-=debug_and_release')
-        if ($Portable) { $qmakeArgs += 'DEFINES+=PORTABLE_APP' }
-        Run $qmake $qmakeArgs
-        Run $make @("-j$Jobs")
-        $compiled = Join-Path $workDir 'release\smplayer.exe'
-        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { $compiled = Join-Path $workDir 'smplayer.exe' }
-        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { throw 'Compiled smplayer.exe was not found.' }
         Step 'Compiling simple_web_server.exe'
         $webRoot = Join-Path $RepoDir 'webserver'
         $sources = @(Get-ChildItem -LiteralPath $webRoot -Filter '*.c' -File | Sort-Object Name | ForEach-Object { $_.FullName })
@@ -581,58 +765,9 @@ try {
         $webExe = Join-Path $workDir 'simple_web_server.exe'
         Run $gcc (@('-O2',"-I$webRoot") + $sources + @('-o',$webExe,'-lws2_32'))
         Assert-Files $workDir @('simple_web_server.exe')
-        Step 'Preparing application distribution'
-        New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
-        $publishStage = Join-Path $DistDir ('.staging-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $publishStage | Out-Null
-        Copy-Item -LiteralPath $compiled -Destination (Join-Path $publishStage 'smplayer.exe')
-        Copy-Item -LiteralPath $webExe -Destination $publishStage
-        # Deploy to an ASCII build path: older Qt tools can mishandle Unicode arguments.
-        $deploy = Join-Path $workDir 'deploy'
-        New-Item -ItemType Directory -Path $deploy | Out-Null
-        Copy-Item -LiteralPath $compiled -Destination (Join-Path $deploy 'smplayer.exe')
-        $automaticDeployment = $false
-        if ($qtDeploymentPathsValid) {
-            $automaticDeployment = Invoke-QtDeployment (Join-Path $qtBin 'windeployqt.exe') $deploy (Join-Path $deploy 'smplayer.exe')
-        }
-        if ($automaticDeployment) {
-            Get-ChildItem -LiteralPath $deploy -Force | Copy-Item -Destination $publishStage -Recurse -Force
-        } else {
-            Step 'Deploying Qt and MinGW runtimes explicitly'
-        }
-        foreach ($dll in @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','Qt5Svg.dll','Qt5DBus.dll','libEGL.dll','libGLESv2.dll','d3dcompiler_47.dll','opengl32sw.dll')) {
-            $destination = Join-Path $publishStage $dll
-            if (-not (Test-Path -LiteralPath $destination)) { Copy-Optional (Join-Path $qtBin $dll) $publishStage }
-        }
-        foreach ($dll in @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) { Copy-Item -LiteralPath (Join-Path $mingwBin $dll) -Destination $publishStage -Force }
-        $plugins = [ordered]@{
-            platforms = @('qwindows.dll')
-            styles = @('qwindowsvistastyle.dll')
-            iconengines = @('qsvgicon.dll')
-            bearer = @('qgenericbearer.dll')
-            imageformats = @('qgif.dll','qicns.dll','qico.dll','qjpeg.dll','qsvg.dll','qtga.dll','qtiff.dll','qwbmp.dll','qwebp.dll')
-        }
-        foreach ($group in $plugins.Keys) {
-            foreach ($dll in $plugins[$group]) {
-                $from = Join-Path $qtRoot "plugins\$group\$dll"
-                if (Test-Path -LiteralPath $from -PathType Leaf) {
-                    $to = Join-Path $publishStage $group
-                    New-Item -ItemType Directory -Path $to -Force | Out-Null
-                    Copy-Item -LiteralPath $from -Destination $to -Force
-                }
-            }
-        }
-        # Resolve runtime paths relative to smplayer.exe, including when the
-        # unpatched Qt5Core.dll is copied directly from the relocated kit.
-        [IO.File]::WriteAllText((Join-Path $publishStage 'qt.conf'),"[Paths]`r`nPrefix=.`r`nPlugins=.`r`nTranslations=translations`r`nQml2Imports=qml`r`n",[Text.Encoding]::ASCII)
-        if (-not $automaticDeployment) {
-            Assert-Files $publishStage @('Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll')
-            Complete-ManualDeployment $publishStage $qtBin $mingwBin
-        }
         Step 'Compiling and copying translations'
         $transTemp = Join-Path $workDir 'translations'
-        $transDst = Join-Path $publishStage 'translations'
-        New-Item -ItemType Directory -Path $transTemp,$transDst | Out-Null
+        New-Item -ItemType Directory -Path $transTemp | Out-Null
         $tsFiles = @(Get-ChildItem -LiteralPath (Join-Path $RepoDir 'src\translations') -Filter '*.ts' -File | Sort-Object Name)
         if ($tsFiles.Count -eq 0) { throw 'No SMPlayer translation sources were found.' }
         foreach ($ts in $tsFiles) {
@@ -640,23 +775,6 @@ try {
             Run (Join-Path $qtBin 'lrelease.exe') @('-silent',$ts.FullName,'-qm',$qm)
             if (-not (Test-Path -LiteralPath $qm -PathType Leaf)) { throw "Translation output missing: $qm" }
         }
-        Get-ChildItem -LiteralPath $transTemp -Filter '*.qm' -File | Copy-Item -Destination $transDst
-        foreach ($dir in @((Join-Path $qtRoot 'translations'),(Join-Path $RepoDir 'qt-translations'))) {
-            if (Test-Path -LiteralPath $dir -PathType Container) {
-                Get-ChildItem -LiteralPath $dir -Filter 'qt*.qm' -File | Copy-Item -Destination $transDst -Force
-            }
-        }
-        $shortcutFiles = @()
-        foreach ($dir in @((Join-Path $RepoDir 'src\shortcuts'),(Join-Path $RepoDir 'shortcuts'))) {
-            if (Test-Path -LiteralPath $dir -PathType Container) { $shortcutFiles += @(Get-ChildItem -LiteralPath $dir -Filter '*.keys' -File) }
-        }
-        if ($shortcutFiles.Count -gt 0) {
-            $target = Join-Path $publishStage 'shortcuts'
-            New-Item -ItemType Directory -Path $target -Force | Out-Null
-            $shortcutFiles | Copy-Item -Destination $target -Force
-        } else { Write-Warning 'No default shortcut presets were found.' }
-        # Preserve source notices alongside the build; redistribution requires more than notices alone.
-        foreach ($notice in (Get-ChildItem -LiteralPath $RepoDir -Filter 'Copying*.txt' -File)) { Copy-Item -LiteralPath $notice.FullName -Destination $publishStage }
         if ($IncludeLegacyOpenSsl -and -not $OpenSslDir) {
             try {
                 $sslCache = Join-Path $BaseDir 'OpenSSL-1.1'
@@ -689,39 +807,14 @@ try {
                 $OpenSslDir = $sslCache
             } catch { Write-Warning "Optional legacy OpenSSL provisioning did not succeed: $($_.Exception.Message)" }
         }
-        if ($OpenSslDir) {
-            foreach ($dll in @('libcrypto-1_1-x64.dll','libssl-1_1-x64.dll')) { Copy-Item -LiteralPath (Join-Path $OpenSslDir $dll) -Destination $publishStage }
-            Write-Warning 'Legacy OpenSSL 1.1 is end-of-life; use only where necessary and do not assume secure HTTPS.'
-        } else { Write-Warning 'Legacy OpenSSL 1.1 DLLs are not bundled; Qt HTTPS-dependent features may be unavailable.' }
-        if ($MpvDir) {
-            $target = Join-Path $publishStage 'mpv'
-            New-Item -ItemType Directory -Path $target | Out-Null
-            Get-ChildItem -LiteralPath $MpvDir -Force | Copy-Item -Destination $target -Recurse -Force
-            Assert-Files $target @('mpv.exe')
-        } else { Write-Warning 'No playback engine bundled. Configure an existing mpv/MPlayer executable or supply -MpvDir.' }
-        Assert-Files $publishStage @('smplayer.exe','simple_web_server.exe','qt.conf','Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
-        if ($null -ne $sourceStatus) {
-            $statusAfter = Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')
-            if ($statusAfter -cne $sourceStatus) { Write-Warning 'Git working-tree status changed during the build. Inspect git status; no changes have been discarded.' }
-        }
-        $hash = (Get-FileHash -LiteralPath (Join-Path $publishStage 'smplayer.exe') -Algorithm SHA256).Hash
-        $manifest = @("Source: $RepoDir","Git commit: $commit","Revision: $revision","Edition: $edition","Qt: $qtVersion","MinGW: 8.1.0 x64","smplayer.exe SHA-256: $hash")
-        [IO.File]::WriteAllLines((Join-Path $publishStage 'build-info.txt'),[string[]]$manifest,[Text.Encoding]::UTF8)
-        $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'
-        $outDir = Join-Path $DistDir $stamp
-        if (Test-Path -LiteralPath $outDir) { $outDir = Join-Path $DistDir ($stamp + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)) }
-        [IO.Directory]::Move($publishStage,$outDir)
-        $publishStage = ''
-        Step 'Build succeeded'
-        Write-Host "Output: $outDir" -ForegroundColor Green
-        Write-Host "SHA-256: $hash"
+        Publish-Editions $selectedTarget
         $exitCode = 0
     } finally { Pop-Location }
 } catch {
     Write-Host "`n[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     Write-Verbose ($_ | Out-String)
 } finally {
-    foreach ($path in @($publishStage,$workDir,$cloneStage)) {
+    foreach ($path in @($workDir,$cloneStage)) {
         if ($path -and (Test-Path -LiteralPath $path)) {
             try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
             catch { Write-Warning "Could not remove temporary directory '$path': $($_.Exception.Message)" }

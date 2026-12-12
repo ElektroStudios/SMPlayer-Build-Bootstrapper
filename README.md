@@ -1,10 +1,10 @@
 ![SMPlayer](./images/banner.png)
 
-# SMPlayer Interactive Build Bootstrapper
+# SMPlayer Build Bootstrapper
 
 ## Overview
 
-This repository provides `bootstrap_and_build_interactive.ps1`, a standalone, interactive PowerShell script designed to automate the entire [SMPlayer](https://github.com/smplayer-dev/smplayer) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and deploying its required runtime files.
+This repository provides `smplayer_build_bootstrapper.ps1`, a standalone, interactive PowerShell script designed to automate the entire [SMPlayer](https://github.com/smplayer-dev/smplayer) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and deploying its required runtime files.
 
 You can download and run the script on its own: it automatically clones the official SMPlayer `master` branch if no local source checkout is available beside it. Alternatively, place it in an existing SMPlayer repository root or specify `-RepoDir` to build that particular checkout.
 
@@ -21,6 +21,8 @@ My goal is a convenient and repeatable build experience that is not tailored exc
 See also my other [Build Bootstrapper projects](https://github.com/ElektroStudios?tab=repositories&q=Bootstrapper) for a similar approach to Windows build automation.
 
 ## Screenshots
+
+These screenshots show an earlier release. Version 1.2 adds a target menu before the configuration summary.
 
 <p align="center">
   <img src="./screenshots/01.png" width="48%" alt="01" />
@@ -42,9 +44,11 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 
 ### Interactive build configuration
 
+Type the option number and press **Enter**. You can edit your choice before submitting it. For confirmation, type **Y** or **N** and press **Enter**. Empty or invalid input repeats the prompt. Enter **0** to exit.
+
 - Displays the resolved source, toolchain, output and edition settings before modifying anything.
 - Requires an explicit Y/N confirmation unless `-AssumeYes` is specified.
-- Builds the portable edition by default (`PORTABLE_APP`), or the standard executable with `-Portable:$false`.
+- Builds Portable and Standard separately with `Both`, reusing the checkout, toolchain, web server and translations.
 - Supports configurable parallel compilation through `-Jobs`.
 
 ### Automatic dependency detection and installation
@@ -71,6 +75,10 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 - Supports copying an existing mpv distribution into the output with `-MpvDir`.
 - Publishes a new timestamped output directory only after the required files have been checked. Records the source commit, build settings and executable SHA-256 checksum in `build-info.txt`.
 
+### Download progress
+
+During WinGet recovery, the script reports NuGet provider installation, the Microsoft.WinGet.Client download and the repair step separately. PowerShell progress suppression stays local to recovery. WinGet, pip, uv and aqtinstall continue to manage their own downloads.
+
 ### Reliability and minimal side effects
 
 - Uses isolated, uniquely named temporary directories for build and dependency staging. Creates the aqtinstall environment with `uv` and removes it during cleanup; uv may retain its standard package cache for faster subsequent installations.
@@ -87,10 +95,11 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 | `-RepoDir <path>` | Build an existing SMPlayer checkout. |
 | `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `smplayer-build` beside the source. |
 | `-BaseDir <path>` | Toolchain cache. Defaults to `smplayer-toolchain` beside the source. |
-| `-Portable:$false` | Build the standard executable rather than the portable edition. |
+| `-Target <name>` | Select `Portable`, `Standard` or `Both` without the menu. |
+| `-Portable <bool>` | Legacy PowerShell selector. `-Portable:$true` selects Portable and `-Portable:$false` selects Standard. Mutually exclusive with `-Target`. |
 | `-UpdateSource` | Fast-forward the existing official standalone clone. |
 | `-NoInstall` | Disable missing prerequisite installation. |
-| `-AssumeYes` | Skip the initial Y/N confirmation. |
+| `-AssumeYes` | Skip confirmation. Requires an explicit `-Target` or legacy `-Portable` value. |
 | `-NoPause` | Skip the final pause. |
 | `-Jobs <number>` | Set the number of parallel make jobs. Defaults to the logical processor count. |
 | `-IncludeLegacyOpenSsl` | Attempt to acquire optional legacy OpenSSL 1.1 DLLs from Qt mirrors; reports a warning if unavailable. |
@@ -110,21 +119,42 @@ Git, Python, uv, Qt, MinGW and WinGet do not need to be manually installed befor
 
 ### Option 1 — Run the standalone script (recommended)
 
-1. Download [`bootstrap_and_build_interactive.ps1`](bootstrap_and_build_interactive.ps1), or download this repository as a ZIP and extract it.
+1. Download [`smplayer_build_bootstrapper.ps1`](smplayer_build_bootstrapper.ps1), or download this repository as a ZIP and extract it.
 2. Save it to a short path such as `C:\SMPlayer-Build-Bootstrapper`.
 3. Open a 64-bit Windows PowerShell console in that folder and run:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\bootstrap_and_build_interactive.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\smplayer_build_bootstrapper.ps1"
 ```
 
-Review the configuration and select Y to proceed. The script will obtain the official source and missing compilation dependencies, then compile and deploy SMPlayer.
+Choose a target and review the configuration. Type **Y** to start or **N** to cancel, then press **Enter**. The script only obtains sources and dependencies after confirmation.
 
-The resulting directory structure will be similar to:
+```text
+Select build target:
+
+  [1] Portable
+  [2] Standard
+  [3] Both
+
+  [0] Exit
+
+Select an option [0-3]:
+```
+
+| Choice | Result |
+| --- | --- |
+| 1 · Portable | Builds `smplayer.exe` with `PORTABLE_APP`. |
+| 2 · Standard | Builds the regular executable without `PORTABLE_APP`. This does not create an installer. |
+| 3 · Both | Compiles Portable first and Standard second, each in its own build directory. |
+| 0 · Exit | Exits immediately without provisioning, building or pausing. |
+
+There is no default selection. Blank input, whitespace and invalid choices repeat the prompt. Enter alone also leaves the Y/N confirmation pending.
+
+A single target keeps the existing output layout.
 
 ```text
 SMPlayer-Build-Bootstrapper/
-├── bootstrap_and_build_interactive.ps1
+├── smplayer_build_bootstrapper.ps1
 ├── smplayer/
 │   ├── .git/
 │   └── src/
@@ -141,12 +171,35 @@ SMPlayer-Build-Bootstrapper/
         └── ...
 ```
 
+### Build both editions
+
+```powershell
+.\smplayer_build_bootstrapper.ps1 -Target Both
+```
+
+Both editions share the same source revision, Qt and MinGW. Separate qmake directories keep compiler flags and object files isolated. Each folder contains a complete deployment with its own `build-info.txt` and SHA-256 for `smplayer.exe`.
+
+```text
+smplayer-build/
+└── <timestamp>/
+    ├── Portable/
+    │   ├── smplayer.exe
+    │   ├── build-info.txt
+    │   └── ...
+    └── Standard/
+        ├── smplayer.exe
+        ├── build-info.txt
+        └── ...
+```
+
+The script publishes the timestamped folder only after both editions pass validation. If either build fails, earlier published folders remain intact.
+
 ### Build a newer revision later
 
 By default, the script reuses the existing standalone checkout. To obtain newer official commits, run:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\bootstrap_and_build_interactive.ps1" -UpdateSource
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\smplayer_build_bootstrapper.ps1" -UpdateSource
 ```
 
 This update is fast-forward-only and requires a clean checkout on the official `master` branch. Divergent history and local changes are not discarded.
@@ -156,7 +209,7 @@ This update is fast-forward-only and requires a clean checkout on the official `
 Place the script in the root of your existing SMPlayer checkout, or specify the source path explicitly from PowerShell:
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -RepoDir 'D:\Projects\smplayer'
+.\smplayer_build_bootstrapper.ps1 -RepoDir 'D:\Projects\smplayer'
 ```
 
 The existing source is built as-is, without cloning, fetching, pulling or switching branches.
@@ -164,19 +217,22 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 ### Unattended build with an existing toolchain
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -AssumeYes -NoPause -NoInstall
+.\smplayer_build_bootstrapper.ps1 -Target Portable -AssumeYes -NoPause -NoInstall
 ```
+
+> [!IMPORTANT]
+> Starting with version 1.2, unattended commands must specify a target. Add `-Target Portable` to an older command that relied on the previous default. With redirected input, also supply `-AssumeYes`. The `-NoPause` switch affects only the final pause.
 
 ### Standard edition with a custom output location
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Portable:$false -DistDir 'D:\Builds\SMPlayer'
+.\smplayer_build_bootstrapper.ps1 -Target Standard -DistDir 'D:\Builds\SMPlayer'
 ```
 
 ### Include an existing playback engine
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -MpvDir 'D:\Tools\mpv'
+.\smplayer_build_bootstrapper.ps1 -MpvDir 'D:\Tools\mpv'
 ```
 
 SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not required for compiling SMPlayer, and it is not downloaded or compiled by default. To play media, configure an existing engine in SMPlayer or provide a trusted mpv distribution as shown above. The standard edition flag does not produce an installer.
@@ -188,7 +244,14 @@ SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not
 - **Legacy toolchain:** Qt 5.15.2 and MinGW 8.1.0 are deliberately retained from the original build script. They are old versions, and compatibility with future upstream commits or mirror changes is not guaranteed. The script is not a bit-for-bit reproducible build system.
 - **Legacy HTTPS:** OpenSSL 1.1.1 reached end-of-life in September 2023. It is not downloaded by default. Qt HTTPS-dependent functionality may be unavailable without compatible DLLs. The optional legacy download can fail if Qt mirrors no longer carry those files.
 - **Application deployment:** The output contains the compiled SMPlayer frontend and runtime files, not the complete official NSIS installer or official portable distribution. External playback engines, themes, skins, yt-dlp and other optional components are outside the default build scope.
-- **Validation:** Tested on Windows x64, covering dependency provisioning, native compilation and Qt runtime deployment. The bootstrapper checks required output files and records the executable SHA-256 checksum in `build-info.txt`. The manual deployment fallback additionally checks static PE imports against the deployed files, selected toolchains and local Windows system directory. Existing cached kits are not repaired automatically; move an incomplete cache aside and rerun the script.
+- **Validation:** Earlier Windows x64 runs covered dependency provisioning, native compilation and Qt runtime deployment. The bootstrapper checks required output files and records the executable SHA-256 checksum in `build-info.txt`. The manual deployment fallback additionally checks static PE imports against the deployed files, selected toolchains and local Windows system directory. Existing cached kits are not repaired automatically; move an incomplete cache aside and rerun the script.
+
+Run the offline checks from the repository root with PowerShell. These tests use simulated native tools and do not install dependencies.
+
+```powershell
+.\tests\Test-Targets.ps1
+.\tests\Test-Downloads.ps1
+```
 
 Further testing and contributions are welcome.
 

@@ -1,0 +1,110 @@
+﻿#Requires -Version 5.1
+# Load definitions only. No bootstrapper entry point, network, BITS service or installation.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$path = Join-Path (Split-Path -Parent $PSScriptRoot) 'smplayer_build_bootstrapper.ps1'
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+foreach ($fn in $ast.EndBlock.Statements) {
+    if ($fn -is [System.Management.Automation.Language.FunctionDefinitionAst]) { . ([scriptblock]::Create($fn.Extent.Text)) }
+}
+function Assert-Rejected([scriptblock]$Action,[string]$Pattern) {
+    try { & $Action } catch { if ($_.Exception.Message -match $Pattern) { return }; throw }
+    throw "Expected an error matching $Pattern"
+}
+$ProgressPreference = 'Continue'
+# Bind the actual public parameters without invoking the top-level build.
+$bind = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n" + 'Resolve-BuildTarget $PSBoundParameters $false')
+function Read-Host {
+    if (-not $script:answers.Count) { throw 'Unexpected prompt' }
+    return $script:answers.Dequeue()
+}
+$script:answers = New-Object System.Collections.Queue
+foreach ($key in @('1','2','3','0')) {
+    foreach ($answer in @('', ' ', '4', '01', 'x', '', $key)) { $script:answers.Enqueue($answer) }
+    $expected = @{'1'='Portable';'2'='Standard';'3'='Both';'0'=''}
+    $selection = & $bind
+    if ($selection -cne $expected[$key] -or $script:answers.Count -ne 0) { throw "Invalid menu handling for $key" }
+}
+foreach ($choice in @('Portable','Standard','Both')) {
+    if ((& $bind -Target $choice.ToLowerInvariant() -AssumeYes) -cne $choice) { throw "Target mismatch for $choice" }
+}
+if ((& $bind -Portable:$false -AssumeYes) -cne 'Standard') { throw 'Legacy false' }
+if ((& $bind -Portable:$true) -cne 'Portable') { throw 'Legacy true' }
+Assert-Rejected { & $bind -AssumeYes -NoPause } 'explicit build target'
+Assert-Rejected { & $bind -Target Both -Portable:$false } 'either -Target'
+Assert-Rejected { Resolve-BuildTarget @{} $true } 'explicit build target'
+Assert-Rejected { & $bind -Target Invalid } '.'
+Write-Host 'PASS: empty and invalid input, explicit targets, exit, legacy flags and unattended checks'
+
+# Exercise the production staging, deployment, manifest and publication code.
+# Only the native tool execution is simulated.
+function Run([string] $Exe, [string[]] $Arguments) {
+    $label = Split-Path -Leaf (Get-Location).Path
+    if ($Exe -eq 'qmake') {
+        $script:commands += $label
+        if (($Arguments -contains 'DEFINES+=PORTABLE_APP') -ne ($label -eq 'Portable')) { throw 'Wrong qmake defines' }
+    } elseif ($Exe -eq 'make') {
+        if ($Arguments[0] -ne '-j4') { throw 'Unexpected jobs' }
+        if ($failSecond -and $label -eq 'Standard') { throw 'Simulated second build failure' }
+        [IO.File]::WriteAllText((Join-Path (Get-Location).Path 'smplayer.exe'),$label)
+    } else { throw "Unexpected tool $Exe" }
+}
+function Invoke-QtDeployment { return $true }
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('smplayer-targets-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($fixture)
+try {
+    $RepoDir = Join-Path $fixture 'source'
+    $qtRoot = Join-Path $fixture 'Qt'
+    $qtBin = Join-Path $qtRoot 'bin'
+    $mingwBin = Join-Path $fixture 'MinGW'
+    $transTemp = Join-Path $fixture 'translations'
+    $webExe = Join-Path $fixture 'simple_web_server.exe'
+    $qmake = 'qmake'; $make = 'make'; $Jobs = 4
+    $qtVersion = 'fixture'; $qtDeploymentPathsValid = $true
+    $revision = '1'; $commit = 'fixture'; $sourceStatus = $null
+    $MpvDir = ''; $OpenSslDir = ''
+    foreach ($folder in @($RepoDir,$qtBin,$mingwBin,$transTemp,(Join-Path $qtRoot 'plugins/platforms'))) {
+        [void][IO.Directory]::CreateDirectory($folder)
+    }
+    foreach ($name in @('Qt5Core','Qt5Gui','Qt5Network','Qt5Qml','Qt5Widgets','Qt5Xml')) {
+        [IO.File]::WriteAllText((Join-Path $qtBin "$name.dll"),'qt')
+    }
+    foreach ($name in @('libgcc_s_seh-1','libstdc++-6','libwinpthread-1')) {
+        [IO.File]::WriteAllText((Join-Path $mingwBin "$name.dll"),'mingw')
+    }
+    [IO.File]::WriteAllText((Join-Path $qtRoot 'plugins/platforms/qwindows.dll'),'plugin')
+    [IO.File]::WriteAllText((Join-Path $transTemp 'sample.qm'),'translation')
+    [IO.File]::WriteAllText($webExe,'server')
+    foreach ($case in @('Portable','Standard','Both','Failure')) {
+        $script:commands = @()
+        $workDir = Join-Path $fixture "work-$case"
+        $DistDir = Join-Path $fixture "output-$case"
+        [void][IO.Directory]::CreateDirectory($workDir)
+        [IO.File]::WriteAllText((Join-Path $workDir 'svn_revision.h'),'header')
+        $failSecond = $case -eq 'Failure'
+        if ($failSecond) {
+            $prior = Join-Path $DistDir 'prior'
+            [void][IO.Directory]::CreateDirectory($prior)
+            Assert-Rejected { Publish-Editions Both } 'Simulated second build failure'
+            if (@(Get-ChildItem -LiteralPath $DistDir -Force).Count -ne 1 -or -not (Test-Path -LiteralPath $prior)) { throw 'Failure leaked output or lost previous build' }
+            continue
+        }
+        Publish-Editions $case
+        $result = @(Get-ChildItem -LiteralPath $DistDir -Directory -Force)
+        if ($result.Count -ne 1 -or $result[0].Name -like '.staging-*') { throw 'Unexpected published layout' }
+        $wanted = if ($case -eq 'Both') { 'Portable,Standard' } else { $case }
+        if (($script:commands -join ',') -cne $wanted) { throw 'Unexpected build order' }
+        foreach ($label in $script:commands) {
+            $folder = $result[0].FullName
+            if ($case -eq 'Both') { $folder = Join-Path $folder $label }
+            $exe = Join-Path $folder 'smplayer.exe'
+            $manifest = Get-Content -LiteralPath (Join-Path $folder 'build-info.txt')
+            $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            if ([IO.File]::ReadAllText($exe) -cne $label -or $manifest -cnotcontains "Edition: $label" -or $manifest -cnotcontains "smplayer.exe SHA-256: $hash") { throw 'Invalid distribution identity' }
+            Assert-Files $folder @('translations/sample.qm','simple_web_server.exe','platforms/qwindows.dll')
+        }
+    }
+    Write-Host 'PASS: isolated editions, shared assets, hashes and failed second build cleanup'
+} finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

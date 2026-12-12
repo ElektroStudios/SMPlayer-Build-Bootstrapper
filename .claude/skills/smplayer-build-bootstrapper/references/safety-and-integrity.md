@@ -16,3 +16,9 @@
 - If adding extraction code, reject absolute/traversal/device/ADS paths, unsafe links, duplicate or colliding entries and paths escaping the stage. Account for case-insensitive Windows names and resource limits. Use an owned staging directory, validate extracted layout, version, architecture and runtime before publishing. Do not execute extracted binaries before archive integrity is checked.
 - `-NoInstall` must stop missing dependency provisioning before any install/download for that purpose, including any optional future tool such as UPX. Source cloning/updating is a separate documented operation. Respect user confirmation, supported permissions and local environment; do not silently escalate.
 - For deployment, copy only validated files from the selected kits or explicitly supplied trusted external runtime directories. Never resolve a DLL from an arbitrary PATH directory, download from a DLL website or copy Windows system DLLs into the application distribution.
+
+## Download progress
+
+Keep progress suppression local to `Ensure-WinGet`. Preserve stage messages and native package manager output. Qt, MinGW and optional OpenSSL use aqtinstall. Keep package resolution and integrity checks with their respective tools. Test reuse, missing NuGet, module installation, failed repair and `-NoInstall` without changing the caller’s progress preference.
+
+If a future change introduces direct file downloads, follow the sibling bootstrappers. Prefer native `curl.exe` with visible progress and HTTPS-only redirects, use foreground BITS when curl is absent and use locally progress-disabled `Invoke-WebRequest` as a final fallback. Preserve cancellation and authoritative integrity checks.

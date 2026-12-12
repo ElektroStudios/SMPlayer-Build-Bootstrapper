@@ -6,6 +6,12 @@
 - Compile `simple_web_server.exe` with selected GCC, deterministic source enumeration and required Winsock linkage. Missing required source or output is fatal. Avoid changes to upstream sources or automatic edits of `.pro` to mask incompatible requirements.
 - Use ASCII-compatible work paths for legacy Qt tools. Separate deployment staging from source/build and final output. Use the selected qmake paths and selected kit; do not copy arbitrary files from PATH or mutate global Qt configuration.
 
+## Edition isolation and publication
+
+- Resolve the source and verify the Qt and MinGW kits once. Generate the revision header, compile the web server and translations and resolve optional OpenSSL once per run.
+- Build Portable with `DEFINES+=PORTABLE_APP` and Standard without it. Never reuse Makefiles, object files or deployment directories across editions. Preserve the working directory on failure.
+- Keep the single-edition layout at `<timestamp>/`. For Both, stage `Portable/` then `Standard/` under one private output directory. Validate each executable, runtime and manifest, then rename the common directory once. Do not publish a partial pair. Clean only the current run's stage on failure.
+
 ## Qt deployment invariants
 
 - Verify qmake `QT_VERSION`, `QT_INSTALL_PREFIX`, `QT_INSTALL_PLUGINS` and `QT_INSTALL_BINS`; prefix must match selected kit. Unexpected deployment paths trigger the documented explicit deployment path rather than silently using unrelated plugins.
