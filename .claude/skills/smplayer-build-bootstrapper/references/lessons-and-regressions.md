@@ -20,3 +20,7 @@ The user reached `Compiling simple_web_server.exe` and `Preparing application di
 - The fallback's static imports do not capture all runtime-loaded modules. Git working-tree status comparison is not byte-for-byte verification of every source file. Do not claim full runtime or source integrity on these checks alone.
 
 Keep historical failures and verified changes separate from hypotheses. When new regressions arise, record reproduction, actual root cause if established, correction and test evidence. Do not copy obsolete instructions from unrelated projects or make transient error logs permanent policy unless they express a durable invariant.
+
+## Windows path regression checks
+
+Shorten temporary build, Python environment and aqt paths. Check required Qt and MinGW staging paths before downloading the kits. Spaces are supported in source and toolchain paths. Keep the existing printable ASCII and shell character restrictions. Choose a short `-BaseDir` to leave room for nested Qt headers. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and preserve the complete random GUID in its compact representation.

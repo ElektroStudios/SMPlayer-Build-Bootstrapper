@@ -89,6 +89,24 @@ $cancelled = $false
 $script:aqtPython = ''
 
 # Read a complete line so users can edit the choice before pressing Enter.
+function Assert-WindowsFilePath([string] $FilePath, [switch] $Directory) {
+    # Count UTF-16 code units before legacy APIs try to normalize the path.
+    $parentLength = [Math]::Max($FilePath.LastIndexOf('/'),$FilePath.LastIndexOf('\'))
+    if ($Directory) { $parentLength = $FilePath.TrimEnd([char[]]'\/').Length }
+    if ($FilePath.Length -ge 260 -or $parentLength -ge 248) {
+        throw "Windows path too long for legacy tools ($($FilePath.Length) characters, directory $parentLength). Use a shorter workspace. Path: $FilePath"
+    }
+}
+
+function New-StagingPath([string] $Parent, [string] $Prefix) {
+    # Keep the entire GUID while reducing its filename representation to 22 characters.
+    $token = [Convert]::ToBase64String([guid]::NewGuid().ToByteArray()).TrimEnd('=').Replace('+','-').Replace('/','_')
+    $candidate = [IO.Path]::Combine($Parent,($Prefix + $token))
+    Assert-WindowsFilePath $candidate -Directory
+    if (Test-Path -LiteralPath $candidate) { throw "Staging path already exists: $candidate" }
+    return $candidate
+}
+
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
     while ($true) {
         $line = Read-Host $Prompt
@@ -278,7 +296,7 @@ function Find-Uv {
 # Use an isolated PyPI installation only when WinGet cannot extract its archive.
 # The fallback venv hosts uv itself, not aqtinstall; uv still provisions aqtinstall.
 function Install-TemporaryUv([string] $Python) {
-    $uvHome = Join-Path $workDir 'uv-bootstrap-venv'
+    $uvHome = Join-Path $workDir 'uv'
     Step 'Installing uv from PyPI into an isolated temporary environment'
     Run $Python @('-I','-m','venv',$uvHome)
     $bootstrapPython = Join-Path $uvHome 'Scripts\python.exe'
@@ -322,7 +340,7 @@ function Ensure-Aqt {
     if ($NoInstall) { throw 'A missing toolchain cannot be installed with -NoInstall.' }
     $python = Ensure-Python
     $uv = Ensure-Uv $python
-    $venv = Join-Path $workDir 'aqt-venv'
+    $venv = Join-Path $workDir 'aqt'
     $exe = Join-Path $venv 'Scripts\python.exe'
     Step "Preparing isolated aqtinstall $aqtVersion environment with uv"
 
@@ -666,7 +684,7 @@ function Publish-Editions([ValidateSet('Portable','Standard','Both')] [string] $
     $editions = if ($Selection -eq 'Both') { @('Portable','Standard') } else { @($Selection) }
     $hashes = [ordered]@{}
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
-    $stageRoot = Join-Path $DistDir ('.staging-' + [guid]::NewGuid().ToString('N'))
+    $stageRoot = New-StagingPath $DistDir '.staging-'
     New-Item -ItemType Directory -Path $stageRoot | Out-Null
     try {
         foreach ($item in $editions) {
@@ -790,7 +808,7 @@ try {
         $git = Ensure-Git
         if (-not (Test-Path -LiteralPath $RepoDir)) {
             Step 'Cloning official SMPlayer master branch'
-            $cloneStage = Join-Path $parent ('.smplayer-clone-' + [guid]::NewGuid().ToString('N'))
+            $cloneStage = New-StagingPath $parent '.smplayer-clone-'
             Run $git @('clone','--branch','master','--recurse-submodules','--',$sourceUrl,$cloneStage)
             Assert-StandaloneSource $git $cloneStage
             [IO.Directory]::Move($cloneStage,$RepoDir)
@@ -831,7 +849,7 @@ try {
     $mingwRoot = Join-Path $BaseDir "MinGW-$gccVersion"
     $qtBin = Join-Path $qtRoot 'bin'
     $mingwBin = Join-Path $mingwRoot 'bin'
-    $workDir = Join-Path $BaseDir ('_build_' + [guid]::NewGuid().ToString('N'))
+    $workDir = New-StagingPath $BaseDir '_build_'
     New-Item -ItemType Directory -Path $workDir | Out-Null
     $qtRequired = @('bin\qmake.exe','bin\rcc.exe','bin\uic.exe','bin\moc.exe','bin\lrelease.exe','bin\windeployqt.exe','bin\Qt5Core.dll','bin\Qt5Gui.dll','bin\Qt5Network.dll','bin\Qt5Qml.dll','bin\Qt5Widgets.dll','bin\Qt5Xml.dll','plugins\platforms\qwindows.dll')
     $mingwRequired = @('bin\mingw32-make.exe','bin\gcc.exe','bin\g++.exe','bin\windres.exe','bin\libgcc_s_seh-1.dll','bin\libstdc++-6.dll','bin\libwinpthread-1.dll')
@@ -842,8 +860,14 @@ try {
     Push-Location -LiteralPath $workDir
     try {
         if ($needQt -or $needMingw) {
+            $stage = Join-Path $workDir 'qt'
+            if ($needQt) {
+                foreach ($leaf in $qtRequired) { Assert-WindowsFilePath "$stage\$qtVersion\$($kit.QtFolder)\$leaf" }
+            }
+            if ($needMingw) {
+                foreach ($leaf in $mingwRequired) { Assert-WindowsFilePath "$stage\Tools\$($kit.CompilerFolder)\$leaf" }
+            }
             $python = Ensure-Aqt
-            $stage = Join-Path $workDir 'aqt-stage'
             New-Item -ItemType Directory -Path $stage | Out-Null
             if ($needQt) {
                 Step "Downloading Qt $qtVersion ($($kit.Arch))"

@@ -120,6 +120,10 @@ Git, Python, uv, Qt, MinGW and WinGet do not need to be manually installed befor
 
 ## Usage
 
+### Windows path length
+
+Spaces are supported in source and toolchain paths. Keep the existing printable ASCII and shell character restrictions. Choose a short `-BaseDir` to leave room for nested Qt headers. Temporary folders use compact identifiers. Checked paths must stay below 260 characters for files and 248 for directories. External tools can create additional files.
+
 ### Windows x64 workflow and cached kits
 
 The script reads the Qt 5 version, architecture and MinGW package from `.github/workflows/build-windows-64.yml`. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning.
