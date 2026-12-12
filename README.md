@@ -112,7 +112,7 @@ During WinGet recovery, the script reports NuGet provider installation, the Micr
 ## Requirements
 
 - 64-bit Windows 10 or Windows 11 on x64, with Windows PowerShell 5.1.
-- A writable source, toolchain and output location. Use short ASCII paths without spaces or shell metacharacters for the source and toolchain directories, for compatibility with the legacy Qt/MinGW tools.
+- A writable source, toolchain and output location. Ordinary spaces are supported in source, toolchain and output paths. Keep source and toolchain paths short and use printable ASCII. Avoid `# & % ( ) ! ;` in those paths.
 - Internet access for the initial source checkout and missing tools. WinGet provisioning requires a supported Windows installation with functional AppX/MSIX deployment, applicable network access and permissions. Elevation may be necessary for some installers.
 - Sufficient free disk space for the source, compiler, Qt toolkit and build artifacts.
 
@@ -128,7 +128,7 @@ The script reuses compatible cached kits and separates Qt builds by MinGW archit
 
 ### Option 1 — Run the standalone script (recommended)
 
-**Full repository** — Clone or extract this repository to a writable path without spaces, such as `C:\SMPlayer-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
+**Full repository** — Clone or extract this repository to a writable directory such as `C:\Nueva carpeta\SMPlayer-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\smplayer_build_bootstrapper.ps1"

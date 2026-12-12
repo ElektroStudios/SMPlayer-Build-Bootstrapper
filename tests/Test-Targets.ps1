@@ -38,6 +38,12 @@ Assert-Rejected { Resolve-BuildTarget @{} $true } 'explicit build target'
 Assert-Rejected { & $bind -Target Invalid } '.'
 Write-Host 'PASS: empty and invalid input, explicit targets, exit, legacy flags and unattended checks'
 
+Assert-BuildPath 'C:\Nueva carpeta\SMPlayer Build\src\smplayer'
+Assert-BuildPath 'C:\Qt Kit\MinGW 8.1.0'
+foreach ($invalid in @('C:\a&b','C:\Qt(5)',"C:\a`tb",('C:\x' + [char]0xE9))) {
+    Assert-Rejected { Assert-BuildPath $invalid } 'printable ASCII'
+}
+
 # Exercise the production staging, deployment, manifest and publication code.
 # Only the native tool execution is simulated.
 function Run([string] $Exe, [string[]] $Arguments) {
@@ -46,16 +52,21 @@ function Run([string] $Exe, [string[]] $Arguments) {
         if ($Arguments[0] -ne '-binary' -or $Arguments[2] -ne '-o') { throw 'Incorrect rcc command' }
         [IO.File]::WriteAllText($Arguments[3],'resource')
     } elseif ($Exe -eq 'qmake') {
+        if ($Arguments[2] -ne (Join-Path $RepoDir 'src\smplayer.pro') -or
+            $Arguments -cnotcontains 'INCLUDEPATH+=$$quote($$OUT_PWD)') { throw 'Broken project or include path' }
+        foreach ($tool in @('rcc','uic','moc')) {
+            if ($Arguments -cnotcontains "QT_TOOL.${tool}.binary=${tool}.exe") { throw "Missing $tool override" }
+        }
         $script:commands += $label
         if (($Arguments -contains 'DEFINES+=PORTABLE_APP') -ne ($label -eq 'Portable')) { throw 'Wrong qmake defines' }
     } elseif ($Exe -eq 'make') {
-        if ($Arguments[0] -ne '-j4') { throw 'Unexpected jobs' }
+        if (($Arguments -join ' ') -cne '-j4 -o rcc.exe -o uic.exe -o moc.exe') { throw 'Incorrect Makefile tool handling' }
         if ($failSecond -and $label -eq 'Standard') { throw 'Simulated second build failure' }
         [IO.File]::WriteAllText((Join-Path (Get-Location).Path 'smplayer.exe'),$label)
     } else { throw "Unexpected tool $Exe" }
 }
 function Invoke-QtDeployment { return $true }
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ('smplayer-targets-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('Nueva carpeta smplayer-targets-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixture)
 try {
     $RepoDir = Join-Path $fixture 'source'

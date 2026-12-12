@@ -22,7 +22,7 @@ Run `tests/Test-Targets.ps1` and `tests/Test-Downloads.ps1` offline. The target 
 
 | Area | Positive and negative cases |
 | --- | --- |
-| Host/paths | x64 PS 5.1; unsupported host; spaces/non-ASCII/metacharacters in source/cache; nested or equal roots; invalid options before mutation. |
+| Host/paths | x64 PS 5.1; unsupported host; accept ordinary spaces in source/cache/output, reject non-ASCII and prohibited metacharacters in source/cache; nested or equal roots; invalid options before mutation. |
 | Input | Empty input, whitespace and invalid keys followed by each of 0–3. Verify no default selection, immediate exit, Y, N, Enter without confirmation, explicit legacy true/false, selector conflict, missing selector with `-AssumeYes`, redirected stdin, `-AssumeYes`/`-NoPause` independently; no unexpected interactive prompts in automation. |
 | Source | first clone, reuse without fetch, explicit checkout from script root or `-RepoDir`, archive revision 0; dirty/divergent update rejected, wrong origin/branch, partial checkout and clone failure preserve data. |
 | Dependency discovery | all present, none present, only one kit absent; wrong architecture/version/ABI, missing DLL/tool, cache incomplete, PATH collisions, `-NoInstall`; avoid unnecessary WinGet/Python/uv install; confirm a fully eligible local kit requires no package discovery/download; cache hit does not trigger reinstall. |
@@ -39,3 +39,5 @@ Run `tests/Test-Targets.ps1` and `tests/Test-Downloads.ps1` offline. The target 
 Use controlled stubs for native exit codes/metadata when testing error paths; do not replicate the production algorithm as the oracle. Independently validate expected output, source changes and cleanup. For a full manual run after confirmation, use the README's documented invocation and use `-Target Portable -AssumeYes -NoPause -NoInstall` for a preprovisioned unattended scenario. `-NoInstall` alone does not prohibit source cloning or an explicitly requested source update.
 
 A successful compile is not sufficient evidence for deployment. Static imports are not sufficient evidence for runtime playback. Report both separately. For documentation-only changes, check links, baseline statements and synchronized skills; do not run the bootstrapper unnecessarily.
+
+Run Test-Targets.ps1 for paths containing spaces. On Windows, build Both with a fresh kit and a reused kit in a path containing spaces. Check qmake dependency scanning, generated resources, revision headers and each edition. Repeat with -NoThemes and a path without spaces.

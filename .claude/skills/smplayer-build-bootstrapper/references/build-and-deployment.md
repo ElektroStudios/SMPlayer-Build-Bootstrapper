@@ -24,3 +24,5 @@
 - Validate required files before publishing, write `build-info.txt` with source/commit/revision, edition, toolchain and executable SHA-256 as supported by current code, and publish a fresh timestamped directory. Do not claim a source-independent installer or bit-for-bit reproducible output.
 
 For deployment regressions, inspect the exact selected Qt version's implementation: https://github.com/qt/qttools/blob/v5.15.2/src/windeployqt/main.cpp. Do not assume Qt 6 deployment options or discovery logic are supported by Qt 5.
+
+Use the literal qmake expression `INCLUDEPATH+=$$quote($$OUT_PWD)` for the revision header. If the kit path contains spaces, resolve rcc.exe, uic.exe and moc.exe through the selected Qt bin directory at the front of the process PATH. In each fresh build tree, use make -o only for these three executable prerequisites. Validate all three tools even with -NoThemes. Keep the original paths and the upstream project unchanged.

@@ -49,7 +49,7 @@
     Optional directory containing an existing mpv.exe distribution to copy into the output.
 .NOTES
     Windows PowerShell 5.1, x64 Windows 10/11 with working AppX/WinGet support when needed.
-    Source and toolchain paths must use ASCII characters without spaces. Internet access
+    Source and toolchain paths may contain spaces. Use printable ASCII. Internet access
     and permissions to install missing prerequisites are required on a clean system.
     The script is not an installer builder and does not compile mpv or MPlayer.
 #>
@@ -459,7 +459,7 @@ function Resolve-FullPath([string] $Path) {
     return $absolute.TrimEnd('\')
 }
 function Assert-BuildPath([string] $Path) {
-    if ($Path -match '[^\x21-\x7E]' -or $Path -match '[#&%()!;]') { throw "Use an ASCII path without spaces or shell metacharacters for Qt/MinGW: $Path" }
+    if ($Path -match '[^\x20-\x7E]' -or $Path -match '[#&%()!;]') { throw "Use printable ASCII without shell metacharacters for Qt/MinGW (spaces are allowed): $Path" }
 }
 function Is-Within([string] $Child, [string] $Parent) {
     $c = $Child.TrimEnd('\') + '\'
@@ -546,11 +546,22 @@ function Build-Edition([ValidateSet('Portable','Standard')] [string] $Edition, [
     try {
         Step "Compiling SMPlayer - $Edition"
         Copy-Item -LiteralPath (Join-Path $workDir 'svn_revision.h') -Destination $buildDir
-        $include = $buildDir.Replace('\','/')
-        $qmakeArgs = @('-spec','win32-g++',(Join-Path $RepoDir 'src\smplayer.pro'),"INCLUDEPATH+=$include",'CONFIG+=release','CONFIG-=debug','CONFIG-=debug_and_release')
+        # Let qmake resolve the revision header directory as a single value.
+        $qmakeArgs = @('-spec','win32-g++',(Join-Path $RepoDir 'src\smplayer.pro'),
+            'INCLUDEPATH+=$$quote($$OUT_PWD)','CONFIG+=release','CONFIG-=debug','CONFIG-=debug_and_release')
+        $makeArgs = @("-j$Jobs")
+        if ($qtBin.Contains(' ')) {
+            # Qt 5 also invokes these generators while scanning dependencies.
+            # PATH starts with the verified kit. Bare tool names are not local
+            # Makefile prerequisites, so skip only their timestamp checks.
+            foreach ($tool in @('rcc','uic','moc')) {
+                $qmakeArgs += "QT_TOOL.$tool.binary=$tool.exe"
+                $makeArgs += @('-o',"$tool.exe")
+            }
+        }
         if ($Edition -eq 'Portable') { $qmakeArgs += 'DEFINES+=PORTABLE_APP' }
         Run $qmake $qmakeArgs
-        Run $make @("-j$Jobs")
+        Run $make $makeArgs
         $compiled = Join-Path $buildDir 'release\smplayer.exe'
         if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { $compiled = Join-Path $buildDir 'smplayer.exe' }
         if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) { throw 'Compiled smplayer.exe was not found.' }
@@ -822,9 +833,8 @@ try {
     $mingwBin = Join-Path $mingwRoot 'bin'
     $workDir = Join-Path $BaseDir ('_build_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $workDir | Out-Null
-    $qtRequired = @('bin\qmake.exe','bin\lrelease.exe','bin\windeployqt.exe','bin\Qt5Core.dll','bin\Qt5Gui.dll','bin\Qt5Network.dll','bin\Qt5Qml.dll','bin\Qt5Widgets.dll','bin\Qt5Xml.dll','plugins\platforms\qwindows.dll')
+    $qtRequired = @('bin\qmake.exe','bin\rcc.exe','bin\uic.exe','bin\moc.exe','bin\lrelease.exe','bin\windeployqt.exe','bin\Qt5Core.dll','bin\Qt5Gui.dll','bin\Qt5Network.dll','bin\Qt5Qml.dll','bin\Qt5Widgets.dll','bin\Qt5Xml.dll','plugins\platforms\qwindows.dll')
     $mingwRequired = @('bin\mingw32-make.exe','bin\gcc.exe','bin\g++.exe','bin\windres.exe','bin\libgcc_s_seh-1.dll','bin\libstdc++-6.dll','bin\libwinpthread-1.dll')
-    if (-not $NoThemes) { $qtRequired += 'bin/rcc.exe' }
     $needQt = -not (Test-Path -LiteralPath $qtRoot)
     $needMingw = -not (Test-Path -LiteralPath $mingwRoot)
     if (-not $needQt) { Assert-Files $qtRoot $qtRequired }
