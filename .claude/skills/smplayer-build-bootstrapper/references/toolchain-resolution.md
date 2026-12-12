@@ -4,10 +4,10 @@
 
 Read the Qt 5 version, architecture and MinGW package from .github/workflows/build-windows-64.yml. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning. Keep the pre-existing Qt-<version> cache name for win64_mingw81. Qualify other Qt cache names by architecture. Python, uv and aqtinstall are provisioning choices. Verify the qmake prefix, Qt version, GCC version and target before building.
 
-- Git: `Find-Git` / `Ensure-Git`, reuse and probe actual executable; install `Git.Git` only when needed. WinGet: probe actual CLI, not an app execution alias; try existing App Installer registration, then official `Microsoft.WinGet.Client` recovery from verified PSGallery if required. Keep Windows/AppX prerequisites and explicit error reporting.
-- Python: `Find-Python` / `Ensure-Python`, use supported x64 interpreter, check real version and architecture, reject nonfunctional Microsoft Store alias. Current supported range is Python 3.9–3.13 and fallback package is `Python.Python.3.12`. A future range change requires aqtinstall and uv compatibility evidence.
-- uv: reuse a validated executable, then WinGet `astral-sh.uv` if needed. The special WinGet extraction error `0x8A15005C` (`-1978335140`) permits the official PyPI wheel in a separate temporary Python built-in `venv`. Other errors are fatal. Built-in `venv` is only the uv bootstrap fallback, not the normal aqtinstall environment. Preserve isolated package installation and process environment restoration.
-- aqtinstall: `Ensure-Aqt` uses `uv venv` and `uv pip install` with the selected interpreter, explicit official index, pinned aqtinstall version, no implicit Python download, and isolation from inherited uv settings. Provision lazily only when a missing kit or requested optional SSL requires it. Do not install dependencies into global Python or force an upgrade on each run. Retaining uv's standard package cache is intentional.
+- Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the GitHub release SHA-256 before extraction and restore the process PATH on exit.
+- Reuse x64 Python 3.9–3.13 or acquire private CPython 3.12. Avoid automatic launcher installations.
+- Reuse compatible Python and uv. When needed, verify the official uv ZIP and use uv to provision private Python with `--no-bin` and `--no-registry`. Keep the versioned aqtinstall environment and uv cache under the toolchain directory.
+- aqtinstall: `Ensure-Aqt` uses `uv venv` and `uv pip install` with the selected interpreter, explicit official index, pinned aqtinstall version, no implicit Python download, and isolation from inherited uv settings. Provision lazily only when a missing kit or requested optional SSL requires it. Do not install dependencies into global Python or force an upgrade on each run. Reuse the project-local uv cache and validated environment.
 - Qt: download via `aqt install-qt`; MinGW via `aqt install-tool`; relocate the kit, maintain appropriate `bin/qt.conf`, verify required files, qmake version/prefix, deployment paths, GCC version and target. `objdump` is needed for manual deployment. Existing caches are checked, not automatically overwritten. The baseline does not provide generic discovery of external Qt/MinGW installations, independent archive SHA-256 validation, or explicit checks of each Binutils version.
 
 ## Required engineering approach for future dynamic toolchain work
@@ -32,10 +32,14 @@ Do not implement speculative dynamic resolution merely because a different boots
 - https://doc.qt.io/qtcreator/creator-preferences-kits-compilers.html
 - https://docs.github.com/en/rest/releases/assets
 - https://github.com/astral-sh/uv
-- https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
+- https://docs.astral.sh/uv/reference/cli/
 
 Prefer official sources corresponding to the selected tool versions. Current upstream `master` is mutable, so use the source checkout or pinned revision for concrete requirements and record provenance when implementing a parser.
 
 ## Optional executable compression
 
 UPX is not part of the current SMPlayer bootstrapper or a build prerequisite. Do not introduce it merely because another repository uses it. If explicitly requested in future, make compression opt-in and verify that it does not break executable startup, Qt plugin loading, redistribution requirements or other downstream workflows. Reuse a verified compatible UPX installation/cache first; `-NoInstall` forbids downloading or installing it. A requested compression operation with no eligible local UPX under `-NoInstall` must fail explicitly before compression; an unrequested operation must not provision UPX at all. Verify official release archive digests and real executable versions using the same dependency rules.
+
+## Portable dependency regression checks
+
+Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the GitHub release SHA-256 before extraction and restore the process PATH on exit. Cache uv, a private Python runtime and the isolated aqtinstall environment when kit provisioning needs them. Avoid global installs and Python registration. Run `tests/Test-PortableGit.ps1` offline. Also run `tests/Test-PortablePython.ps1`.

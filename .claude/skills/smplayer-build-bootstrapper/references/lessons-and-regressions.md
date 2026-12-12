@@ -6,7 +6,7 @@ The prior Windows logs and the supplied script establish the following history. 
 
 ### WinGet uv extraction failure
 
-Python installation and source cloning succeeded, but WinGet downloading `astral-sh.uv` reported that the archive could not be extracted, after installer hash validation. Exit `-1978335140` / `0x8A15005C` identifies `APPINSTALLER_CLI_ERROR_EXTRACT_ARCHIVE_FAILED`. The underlying extraction cause was not established. The script now handles that specific condition with the official PyPI wheel in an isolated temporary environment. Keep the exact fallback boundary; do not replace it with unrestricted catch-and-install or disable integrity checks. Verify that aqtinstall still uses uv for its normal environment.
+WinGet previously failed to extract uv (0x8A15005C). The bootstrapper now uses the verified portable release ZIP directly. Do not retry failed integrity checks with another installation channel.
 
 ### Qt platform plugin discovery
 

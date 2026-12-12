@@ -55,10 +55,9 @@ Type the option number and press **Enter**. You can edit your choice before subm
 
 | Dependency | Resolution |
 | --- | --- |
-| Git | Reuses a working installation or installs `Git.Git` through WinGet. |
-| WinGet | Used only when a missing WinGet-managed dependency must be installed. Attempts App Installer registration, then bootstraps the client through Microsoft's `Microsoft.WinGet.Client` PowerShell module. |
-| Python | Reuses a compatible 64-bit Python 3.9–3.13 interpreter or installs `Python.Python.3.12` through WinGet. Required only for toolchain or optional OpenSSL downloads. |
-| [uv](https://github.com/astral-sh/uv) | Reuses a working installation or installs `astral-sh.uv` through WinGet. If WinGet fails to extract the archive (`0x8A15005C`), the script falls back to the official PyPI wheel in a separate temporary Python environment. Other WinGet errors remain fatal. Creates the temporary aqtinstall environment and installs its packages; required only when provisioning the toolchain or optional OpenSSL. |
+| Git | Reuses working Git or caches verified [MinGit](https://github.com/git-for-windows/git/releases) in the toolchain directory when required. |
+| Python | Reuses compatible x64 Python 3.9–3.13 or asks uv for a private CPython 3.12 runtime under `Python/` without registering it on Windows. |
+| [uv](https://github.com/astral-sh/uv) | Reuses compatible uv or extracts the verified Windows x64 ZIP under `uv/`. Required only to prepare the aqtinstall environment. |
 | aqtinstall | Installs version 3.3.0 from PyPI using `uv pip install` into an isolated environment created with `uv venv`, without modifying the system Python environment. |
 | Qt | Uses the Qt 5 kit selected by the Windows x64 workflow. Checks qmake version and prefix. |
 | MinGW | Uses the matching x64 Qt tools package and verifies the compiler version and target. |
@@ -79,11 +78,11 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 
 ### Download progress
 
-During WinGet recovery, the script reports NuGet provider installation, the Microsoft.WinGet.Client download and the repair step separately. PowerShell progress suppression stays local to recovery. WinGet, pip, uv and aqtinstall continue to manage their own downloads.
+MinGit and uv downloads use curl.exe, foreground BITS or Invoke-WebRequest. ZIP extraction reports progress. Managed Python, Python packages and Qt kits use the native progress reporting of uv and aqtinstall.
 
 ### Reliability and minimal side effects
 
-- Uses isolated, uniquely named temporary directories for build and dependency staging. Creates the aqtinstall environment with `uv` and removes it during cleanup; uv may retain its standard package cache for faster subsequent installations.
+- Uses isolated, uniquely named temporary directories for build and dependency staging. Reuses the validated `aqt-<version>/` environment and `uv-cache/` under `-BaseDir`.
 - Reuses the dedicated Qt and MinGW cache on subsequent runs.
 - Does not forcibly replace existing toolchain directories, source checkouts or previous builds.
 - Keeps its PATH and Qt environment changes in the running process and restores them on exit. Package installation itself can modify the user or system environment.
@@ -113,12 +112,16 @@ During WinGet recovery, the script reports NuGet provider installation, the Micr
 
 - 64-bit Windows 10 or Windows 11 on x64, with Windows PowerShell 5.1.
 - A writable source, toolchain and output location. Ordinary spaces are supported in source, toolchain and output paths. Keep source and toolchain paths short and use printable ASCII. Avoid `# & % ( ) ! ;` in those paths.
-- Internet access for the initial source checkout and missing tools. WinGet provisioning requires a supported Windows installation with functional AppX/MSIX deployment, applicable network access and permissions. Elevation may be necessary for some installers.
+- Internet access for the initial source checkout and missing tools.
 - Sufficient free disk space for the source, compiler, Qt toolkit and build artifacts.
 
-Git, Python, uv, Qt, MinGW and WinGet do not need to be manually installed beforehand on a supported environment.
+Git, Python, uv, Qt and MinGW do not need to be manually installed beforehand on a supported environment.
 
 ## Usage
+
+### Portable dependencies
+
+The first MinGit download uses the latest stable x64 ZIP and its SHA-256 from the official GitHub release. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. The bootstrapper does not require WinGet.
 
 ### Windows path length
 
@@ -260,7 +263,7 @@ SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not
 
 ## Testing & Known Limitations
 
-- **Windows Server Core and stripped-down Windows installations:** Not supported. Automatic WinGet setup depends on supported Windows App Installer and AppX/MSIX infrastructure.
+- **Windows Server Core and stripped-down Windows installations:** Not supported.
 - **Architecture:** Targets x64 only. No x86 or ARM64 toolchain is provisioned.
 - **Workflow example** — Qt 5.15.2 and MinGW 8.1.0 illustrate the directory layout above. They are old versions, and compatibility with future upstream commits or mirror changes is not guaranteed. The script is not a bit-for-bit reproducible build system.
 - **Legacy HTTPS:** OpenSSL 1.1.1 reached end-of-life in September 2023. It is not downloaded by default. Qt HTTPS-dependent functionality may be unavailable without compatible DLLs. The optional legacy download can fail if Qt mirrors no longer carry those files.

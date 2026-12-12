@@ -13,7 +13,7 @@
     Bootstraps and builds SMPlayer for 64-bit Windows.
 .DESCRIPTION
     Clones the official master branch when run outside an existing SMPlayer checkout.
-    Reuses compatible tools and installs missing Git, WinGet, Python, uv, aqtinstall,
+    Reuses compatible tools and provisions portable Git, Python, uv, aqtinstall,
     Qt 5 and MinGW as declared by the Windows x64 workflow. Builds outside the source tree and deploys
     the frontend to a new timestamped directory. Playback engines are separate.
 .PARAMETER RepoDir
@@ -48,7 +48,7 @@
 .PARAMETER MpvDir
     Optional directory containing an existing mpv.exe distribution to copy into the output.
 .NOTES
-    Windows PowerShell 5.1, x64 Windows 10/11 with working AppX/WinGet support when needed.
+    Windows PowerShell 5.1, x64 Windows 10/11.
     Source and toolchain paths may contain spaces. Use printable ASCII. Internet access
     and permissions to install missing prerequisites are required on a clean system.
     The script is not an installer builder and does not compile mpv or MPlayer.
@@ -155,107 +155,329 @@ function Find-Exe([string] $Name) {
     if ($null -ne $cmd) { return $cmd.Source }
     return ''
 }
-function Refresh-Path {
-    $parts = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'), [Environment]::GetEnvironmentVariable('Path','User'))
-    $env:Path = (($parts -join ';') -split ';' | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';'
-}
-function Find-WorkingWinGet {
-    $candidates = @(Get-Command 'winget.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
-    $candidates += (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe')
-    foreach ($exe in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
-        try {
-            if ((Capture $exe @('--version')) -match '(?m)^v?\d+\.\d+') { return $exe }
-        } catch { Write-Verbose $_.Exception.Message }
+function Quote-NativeArgument([string]$Value) {
+    # Windows CommandLineToArgvW/CRT-compatible quoting, including trailing backslashes.
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+    $b = [System.Text.StringBuilder]::new()
+    [void]$b.Append('"'); $slashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq '\') { $slashes++; continue }
+        if ($ch -eq '"') { [void]$b.Append(('\' * (2 * $slashes + 1))); [void]$b.Append('"') }
+        else { [void]$b.Append(('\' * $slashes)); [void]$b.Append($ch) }
+        $slashes = 0
     }
-    return ''
+    [void]$b.Append(('\' * (2 * $slashes))); [void]$b.Append('"'); $b.ToString()
 }
-function Register-AppInstaller {
-    $cmd = Get-Command Add-AppxPackage -ErrorAction SilentlyContinue
-    if ($null -ne $cmd -and $cmd.Parameters.ContainsKey('RegisterByFamilyName')) {
-        try {
-            Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction Stop | Out-Null
-        } catch { Write-Verbose $_.Exception.Message }
+function Join-NativeArguments([string[]]$Arguments) { (($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' ') }
+function Get-DownloadCurl {
+    # Prefer the Windows-provided executable. Never resolve PowerShell's curl alias.
+    $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if ([IO.File]::Exists($systemCurl)) { return $systemCurl }
+    # An elevated bootstrapper must not execute a user-controlled PATH binary.
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $null }
+    } finally { $identity.Dispose() }
+    $command = Get-Command -Name 'curl.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $command) { return $command.Source }
+    return $null
+}
+function Invoke-CurlDownload([string]$Curl,[string]$Uri,[string]$Path) {
+    # Ignore .curlrc. Use the directory and leaf separately to avoid Windows output glob errors.
+    $arguments = @('--disable','--globoff','--fail','--location','--proto','=https','--proto-redir','=https',
+        '--connect-timeout','30','--speed-limit','1','--speed-time','120','--retry','2')
+    $arguments += @('--output',[IO.Path]::GetFileName($Path),'--url',$Uri)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Curl
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
+    $info.Arguments = Join-NativeArguments $arguments
+    $info.UseShellExecute = $false
+    # Inherit stdout/stderr so the native meter is visible and never enters a PS pipeline.
+    $process = [Diagnostics.Process]::new(); $process.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Unable to start curl.exe.' }
+        $started = $true
+        while (-not $process.WaitForExit(250)) { }
+        if ($process.ExitCode -ne 0) { throw "curl.exe download failed (exit $($process.ExitCode))." }
+    } finally {
+        # Cancel only this operation's own process, never other curl sessions.
+        if ($started -and -not $process.HasExited) {
+            try { $process.Kill(); $process.WaitForExit() } catch { if (-not $process.HasExited) { throw } }
+        }
+        $process.Dispose()
     }
 }
-function Ensure-WinGet {
+function Invoke-BitsDownload([string]$Uri,[string]$Path) {
+    $job = $null
+    try {
+        Import-Module BitsTransfer -ErrorAction Stop
+        $job = Start-BitsTransfer -Source $Uri -Destination $Path -Priority Foreground -Asynchronous -DisplayName ('Bootstrapper-download-'+[Guid]::NewGuid().ToString('N')) -ErrorAction Stop
+        $lastBytes = [uint64]0; $idle = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            try { $state = Get-BitsTransfer -JobId $job.JobId -ErrorAction Stop }
+            catch {
+                if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { throw [OperationCanceledException]::new('BITS job no longer exists.') }
+                throw
+            }
+            if ($null -eq $state) { throw [OperationCanceledException]::new('BITS job no longer exists.') }
+            $job = $state
+            switch ([string]$job.JobState) {
+                'Transferred' { Complete-BitsTransfer -BitsJob $job -ErrorAction Stop | Out-Null; $job = $null; return }
+                'Error' { throw "BITS transfer failed: $($job.ErrorDescription)" }
+                'TransientError' { throw "BITS transient transfer error: $($job.ErrorDescription)" }
+                { $_ -in @('Cancelled','Canceled') } { throw [OperationCanceledException]::new('BITS transfer was cancelled.') }
+                'Suspended' { throw [OperationCanceledException]::new('BITS transfer was suspended.') }
+                'Acknowledged' { throw 'BITS transfer ended unexpectedly.' }
+            }
+            $received = [uint64]$job.BytesTransferred
+            if ($received -ne $lastBytes) { $lastBytes = $received; $idle.Restart() }
+            if ($idle.Elapsed.TotalSeconds -ge 120) { throw 'BITS transfer made no progress for 120 seconds.' }
+            if ($job.BytesTotal -gt 0 -and $job.BytesTotal -ne [uint64]::MaxValue) {
+                Write-Host ('  BITS: {0:N1} / {1:N1} MiB ({2:N1}%)' -f ($received/1MB),($job.BytesTotal/1MB),(100.0*$received/$job.BytesTotal))
+            } else { Write-Host ('  BITS: {0:N1} MiB received' -f ($received/1MB)) }
+            Start-Sleep -Seconds 5
+        } while ($true)
+    } finally {
+        if ($null -ne $job) { Remove-BitsTransfer -BitsJob $job -Confirm:$false -ErrorAction SilentlyContinue }
+    }
+}
+# Public HTTPS files only. The caller owns staging, verification, promotion and cleanup.
+function Receive-DownloadFile([string]$Uri,[string]$Path,[int]$TimeoutSec=900) {
+    if (-not [IO.Path]::IsPathRooted($Path) -or $Path.Length -ge 260) { throw 'Use a shorter, absolute download path.' }
+    if (-not ([uri]$Uri).IsAbsoluteUri -or ([uri]$Uri).Scheme -ne 'https') { throw 'Only HTTPS downloads are supported.' }
+    if (Test-Path -LiteralPath $Path) { throw 'Download destination already exists; refusing to overwrite it.' }
+    $curl = Get-DownloadCurl
+    if ($curl) {
+        Write-Host 'Download transport: curl.exe'
+        # A present, compatible curl failing is an actionable error, not a reason to redownload.
+        Invoke-CurlDownload $curl $Uri $Path
+    } else {
+        $completed = $false
+        if (Get-Command -Name Start-BitsTransfer -ErrorAction SilentlyContinue) {
+            Write-Host 'Download transport: BITS (foreground)'
+            try { Invoke-BitsDownload $Uri $Path; $completed = $true }
+            catch {
+                if ($_.Exception -is [System.Management.Automation.PipelineStoppedException] -or $_.Exception -is [OperationCanceledException]) { throw }
+                Write-Warning "BITS failed: $($_.Exception.Message). Falling back to Invoke-WebRequest."
+                if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+            }
+        }
+        if (-not $completed) {
+            Write-Host 'Download transport: Invoke-WebRequest (console progress disabled)'
+            # Local preference only: avoid the Windows PowerShell 5.1 rendering bottleneck.
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing -Uri $Uri -TimeoutSec $TimeoutSec -OutFile $Path -ErrorAction Stop
+        }
+    }
+    if (-not [IO.File]::Exists($Path) -or (Get-Item -LiteralPath $Path -Force).Length -le 0) { throw 'Download did not produce a nonempty file.' }
+}
+
+function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $FinalRoot = '') {
+    $ProgressPreference = 'Continue'
+    $activity = 'Extracting ' + [IO.Path]::GetFileName($Archive)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    $stream = [IO.File]::OpenRead($Archive)
+    $zip = $null
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$true)
+        $total = $zip.Entries.Count
+        if (-not $total) { throw "Empty ZIP: $Archive" }
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $paths = [Collections.Generic.List[string]]::new($total)
+        $separator = [IO.Path]::DirectorySeparatorChar
+        $prefix = [IO.Path]::GetFullPath($Stage) + $separator
+        $longestPrefix = $prefix
+        if ($FinalRoot) {
+            $published = [IO.Path]::GetFullPath($FinalRoot) + $separator
+            if ($published.Length -gt $prefix.Length) { $longestPrefix = $published }
+        }
+        $attributesAvailable = $null -ne $zip.Entries[0].PSObject.Properties['ExternalAttributes']
+        Write-Progress -Id 31 -Activity $activity -Status ('Checking {0:N0} entries' -f $total) -PercentComplete 0
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            $directory = $name.EndsWith('/')
+            if ($name -match '(^/|//|[\x00-\x1f:<>|?*"]|[ .](/|$)|(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|/|$))' -or
+                -not $name -or ($directory -and $entry.Length) -or
+                ($attributesAvailable -and (($entry.ExternalAttributes -band 0x400) -or
+                    (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000))) {
+                throw "Unsafe ZIP entry: $name"
+            }
+            # Check the deeper tree before writing anything or trying either extractor.
+            if ($longestPrefix.Length + $name.Length -ge 248) {
+                Assert-WindowsFilePath ($longestPrefix + $name) -Directory:$directory
+            }
+            $path = [IO.Path]::GetFullPath($prefix + $name.Replace([char]'/',$separator))
+            if (-not $path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or
+                -not $seen.Add($path.TrimEnd($separator))) { throw "Unsafe or duplicate ZIP entry: $name" }
+            $paths.Add($path)
+        }
+        New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+        try {
+            Expand-ZipEntries $zip $paths $activity
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -is [OperationCanceledException] -or $cause -is [Management.Automation.PipelineStoppedException] -or
+                $cause -is [IO.InvalidDataException] -or $cause -is [UnauthorizedAccessException] -or
+                $cause -is [Security.SecurityException] -or $cause -is [IO.PathTooLongException] -or
+                ($cause.HResult -band 65535) -in @(39,112)) { throw }
+            Write-Warning ".NET extraction failed: $($cause.Message). Retrying with Expand-Archive."
+            [IO.Directory]::Delete($Stage,$true)
+            New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+            Write-Progress -Id 31 -Activity $activity -Status 'Retrying with Expand-Archive' -PercentComplete -1
+            & {
+                $ProgressPreference = 'SilentlyContinue'
+                Expand-Archive -LiteralPath $Archive -DestinationPath $Stage -ErrorAction Stop
+            }
+            # Older module versions can skip entries. Check the complete retry.
+            for ($i = 0; $i -lt $total; $i++) {
+                $path = $paths[$i]
+                if ($path.EndsWith([string]$separator)) {
+                    [void][IO.Directory]::CreateDirectory($path)
+                } elseif (-not [IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $zip.Entries[$i].Length) {
+                    throw "Incomplete Expand-Archive output: $path"
+                }
+            }
+        }
+        Write-Host ('Extracted {0:N0} entries in {1:N1} s.' -f $total,$clock.Elapsed.TotalSeconds)
+    } finally {
+        if ($null -ne $zip) { $zip.Dispose() }
+        $stream.Dispose()
+        Write-Progress -Id 31 -Activity $activity -Completed
+    }
+}
+
+function Expand-ZipEntries($Zip, $Paths, [string] $Activity) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    $total = $Zip.Entries.Count
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $done = 0
+    foreach ($entry in $Zip.Entries) {
+        $path = $Paths[$done]
+        if ($path.EndsWith([string][IO.Path]::DirectorySeparatorChar)) {
+            [void][IO.Directory]::CreateDirectory($path)
+        } else {
+            $parent = [IO.Path]::GetDirectoryName($path)
+            if ($parents.Add($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$path,$false)
+        }
+        $done++
+        if ($timer.ElapsedMilliseconds -ge 500 -or $done -eq $total) {
+            $percent = [Math]::Floor(100.0 * $done / $total)
+            Write-Progress -Id 31 -Activity $Activity -Status ('{0}% ({1:N0} / {2:N0} entries)' -f $percent,$done,$total) -PercentComplete $percent
+            $timer.Restart()
+        }
+    }
+}
+
+function Assert-PortableDirectory([string] $Directory) {
+    $item = [IO.DirectoryInfo]::new($Directory)
+    while ($null -ne $item) {
+        if ((Test-Path -LiteralPath $item.FullName) -and
+            (-not $item.Exists -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            throw "Unsafe tool directory: $($item.FullName)"
+        }
+        $item = $item.Parent
+    }
+}
+
+function Test-PortableTool([string] $Exe, [string] $VersionPattern) {
+    if (-not [IO.File]::Exists($Exe)) { return $false }
+    Assert-PortableDirectory ([IO.Path]::GetDirectoryName($Exe))
+    if ([IO.File]::GetAttributes($Exe) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked executable: $Exe" }
+    return ((Capture $Exe @('--version')) -match $VersionPattern)
+}
+
+function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
+                          [string] $AssetPattern, [string] $RelativeExe, [string] $VersionPattern) {
+    $destination = Join-Path $Root $Name
+    $exe = Join-Path $destination $RelativeExe
+    Assert-PortableDirectory $destination
+    if (Test-Path -LiteralPath $destination) {
+        if (Test-PortableTool $exe $VersionPattern) { return $exe }
+        throw "Incomplete $Name cache. Inspect or move it aside: $destination"
+    }
+    if ($NoInstall) { throw "$Name unavailable (-NoInstall)." }
+    Step "Resolving portable $Name for Windows x64"
     $ProgressPreference = 'SilentlyContinue'
-    Refresh-Path
-    $exe = Find-WorkingWinGet
-    if ($exe) { return $exe }
-    if ($NoInstall) { throw 'WinGet is unavailable; installation is disabled by -NoInstall.' }
-    if ([Environment]::OSVersion.Version.Build -lt 17763) { throw 'WinGet requires a supported Windows release (Windows 10 1809 or later).' }
-    Step 'Checking App Installer registration'
-    Register-AppInstaller
-    Refresh-Path
-    $exe = Find-WorkingWinGet
-    if ($exe) { return $exe }
-    Step 'Bootstrapping WinGet using Microsoft.WinGet.Client'
-    $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
-    if ($null -eq $module) {
-        $gallery = Get-PSRepository -Name PSGallery -ErrorAction Stop
-        if ($gallery.SourceLocation.TrimEnd('/') -notin @('https://www.powershellgallery.com/api/v2','https://powershellgallery.com/api/v2')) {
-            throw 'PSGallery does not point to the official PowerShell Gallery.'
-        }
-        $provider = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' } | Select-Object -First 1
-        if ($null -eq $provider) {
-            Write-Host 'Installing the NuGet package provider for the current user...'
-            Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force | Out-Null
-        }
-        Write-Host 'Downloading Microsoft.WinGet.Client from the PowerShell Gallery...'
-        Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false
-        $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Windows-Build-Bootstrapper' }
+    $assets = @($release.assets | Where-Object { $_.name -cmatch $AssetPattern })
+    if ($release.draft -or $release.prerelease -or $assets.Count -ne 1) { throw "Expected one stable $Name x64 ZIP." }
+    $asset = $assets[0]
+    $tag = $release.tag_name
+    $url = "https://github.com/$Repository/releases/download/$tag/$($asset.name)"
+    if ($tag -cnotmatch '^v?[0-9][0-9A-Za-z.-]*$' -or $asset.browser_download_url -cne $url -or
+        -not $asset.PSObject.Properties['digest'] -or $asset.digest -notmatch '^sha256:([a-f0-9]{64})$') {
+        throw "Missing or invalid official $Name release URL or SHA-256."
     }
-    if ($null -eq $module) { throw 'Microsoft.WinGet.Client could not be located.' }
-    Import-Module $module.Path -ErrorAction Stop
-    $repair = Get-Command 'Microsoft.WinGet.Client\Repair-WinGetPackageManager' -ErrorAction Stop
-    if (-not $repair.Parameters.ContainsKey('Latest')) { throw 'Microsoft.WinGet.Client does not support -Latest; update the module and retry.' }
-    Write-Host 'Restoring WinGet with Microsoft.WinGet.Client...'
-    & $repair -Latest -ErrorAction Stop | Out-Host
-    Refresh-Path
-    $exe = Find-WorkingWinGet
-    if (-not $exe) { Register-AppInstaller; Refresh-Path; $exe = Find-WorkingWinGet }
-    if (-not $exe) { throw 'WinGet is still unavailable. Check App Installer, AppX deployment, network and Windows policies.' }
+    $hash = $Matches[1]
+    $downloads = Join-Path $Root 'downloads'
+    Assert-PortableDirectory $downloads
+    $archive = Join-Path $downloads "$Name-$hash.zip"
+    Assert-WindowsFilePath $archive
+    [void][IO.Directory]::CreateDirectory($downloads)
+    if (-not (Test-Path -LiteralPath $archive)) {
+        $partial = (New-StagingPath $downloads '.dl-') + '.part'
+        try {
+            Write-Host "Downloading: $url"
+            Receive-DownloadFile -Uri $url -Path $partial
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ine $hash) { throw "$Name SHA-256 mismatch." }
+            [IO.File]::Move($partial,$archive)
+        } finally {
+            if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) }
+        }
+    } elseif (([IO.File]::GetAttributes($archive) -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $hash) {
+        throw "Unsafe or corrupt cached ZIP: $archive"
+    }
+    $stage = New-StagingPath $Root '.kit-'
+    try {
+        Expand-ToolZip $archive $stage -FinalRoot $destination
+        if (-not (Test-PortableTool (Join-Path $stage $RelativeExe) $VersionPattern)) { throw "Invalid portable $Name executable." }
+        [IO.Directory]::Move($stage,$destination)
+    } finally {
+        if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
+    }
+    if (-not (Test-PortableTool $exe $VersionPattern)) { throw "$Name failed validation at $exe" }
     return $exe
 }
-function Install-WinGetPackage([string] $Id) {
-    if ($NoInstall) { throw "Missing prerequisite: $Id. Installation disabled by -NoInstall." }
-    $exe = Ensure-WinGet
-    Step "Installing $Id"
-    $arguments = @('install','--id',$Id,'--exact','--source','winget','--architecture','x64','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements','--no-upgrade')
-    $process = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -Wait -PassThru
-    if ($process.ExitCode -notin @(0,-1978335135)) { throw "WinGet failed for $Id ($($process.ExitCode))." }
-    Refresh-Path
-}
+
 function Find-Git {
-    foreach ($candidate in @((Find-Exe 'git.exe'), (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'))) {
-        if ($candidate) {
-            try { if ((Capture $candidate @('--version')) -match '^git version ') { return $candidate } }
+    $candidates = @(Get-Command 'git.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    foreach ($root in @($env:ProgramFiles,$env:LOCALAPPDATA)) {
+        if ($root) { $candidates += Join-Path $root 'Git/cmd/git.exe'; $candidates += Join-Path $root 'Programs/Git/cmd/git.exe' }
+    }
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if ([IO.File]::Exists($candidate)) {
+            try { if ((Capture $candidate @('--version')) -match '^git version \d+\.') { return $candidate } }
             catch { Write-Verbose $_.Exception.Message }
         }
     }
     return ''
 }
-function Ensure-Git {
-    Refresh-Path
+
+function Ensure-Git([string] $Root) {
     $exe = Find-Git
-    if (-not $exe) { Install-WinGetPackage 'Git.Git'; $exe = Find-Git }
-    if (-not $exe) { throw 'Git was not found or cannot run after provisioning.' }
+    if (-not $exe) {
+        $exe = Get-PortableTool $Root 'MinGit' 'git-for-windows/git' '^MinGit-[0-9]+(?:\.[0-9]+)+-64-bit\.zip$' 'cmd/git.exe' '^git version \d+\.'
+    }
+    # Expose Git to subprocesses only. The outer finally restores PATH.
+    $env:Path = [IO.Path]::GetDirectoryName($exe) + [IO.Path]::PathSeparator + $env:Path
+    Write-Host "Git: $exe"
     return $exe
 }
+
 function Test-Python([string] $Exe) {
     if (-not $Exe -or $Exe -match '\\Microsoft\\WindowsApps\\') { return $false }
     try {
-        return ((Capture $Exe @('-c',"import sys,struct; print('OK' if (3,9)<=sys.version_info[:2]<=(3,13) and struct.calcsize('P')==8 else 'NO')")) -ceq 'OK')
+        return ((Capture $Exe @('-I','-c',"import sys,struct; print('OK' if (3,9)<=sys.version_info[:2]<=(3,13) and struct.calcsize('P')==8 else 'NO')")) -ceq 'OK')
     } catch { Write-Verbose $_.Exception.Message; return $false }
 }
 function Find-Python {
     $candidates = @((Find-Exe 'python.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'), (Join-Path $env:ProgramFiles 'Python312\python.exe'))
-    $launcher = Find-Exe 'py.exe'
-    if ($launcher -and $launcher -notmatch '\\Microsoft\\WindowsApps\\') {
-        foreach ($version in @('-3.12','-3.13','-3.11','-3.10','-3.9')) {
-            try { $candidates += (Capture $launcher @($version,'-c','import sys; print(sys.executable)')) } catch { Write-Verbose $_.Exception.Message }
-        }
-    }
     foreach ($root in @('HKCU:\Software\Python\PythonCore','HKLM:\Software\Python\PythonCore')) {
         foreach ($version in @('3.12','3.13','3.11','3.10','3.9')) {
             $key = Get-Item -LiteralPath "$root\$version\InstallPath" -ErrorAction SilentlyContinue
@@ -270,13 +492,6 @@ function Find-Python {
         if (Test-Python $candidate) { return $candidate }
     }
     return ''
-}
-function Ensure-Python {
-    Refresh-Path
-    $exe = Find-Python
-    if (-not $exe) { Install-WinGetPackage 'Python.Python.3.12'; $exe = Find-Python }
-    if (-not $exe) { throw 'A compatible 64-bit Python 3.9-3.13 interpreter was not found after provisioning.' }
-    return $exe
 }
 function Find-Uv {
     $candidates = @(Get-Command 'uv.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
@@ -293,76 +508,74 @@ function Find-Uv {
     }
     return ''
 }
-# Use an isolated PyPI installation only when WinGet cannot extract its archive.
-# The fallback venv hosts uv itself, not aqtinstall; uv still provisions aqtinstall.
-function Install-TemporaryUv([string] $Python) {
-    $uvHome = Join-Path $workDir 'uv'
-    Step 'Installing uv from PyPI into an isolated temporary environment'
-    Run $Python @('-I','-m','venv',$uvHome)
-    $bootstrapPython = Join-Path $uvHome 'Scripts\python.exe'
-    $previousConfig = [Environment]::GetEnvironmentVariable('PIP_CONFIG_FILE','Process')
-    try {
-        [Environment]::SetEnvironmentVariable('PIP_CONFIG_FILE','NUL','Process')
-        Run $bootstrapPython @('-I','-m','pip','--isolated','install','--disable-pip-version-check','--no-input','--no-user','--only-binary=:all:','--no-deps','--index-url','https://pypi.org/simple','uv')
-    } finally {
-        [Environment]::SetEnvironmentVariable('PIP_CONFIG_FILE',$previousConfig,'Process')
-    }
-    $exe = Join-Path $uvHome 'Scripts\uv.exe'
-    if ((Capture $exe @('--version')) -notmatch '^uv \d+\.\d+\.\d+') {
-        throw "The temporary PyPI installation did not provide a working uv executable: $exe"
-    }
-    return $exe
-}
-function Ensure-Uv([string] $Python) {
-    Refresh-Path
-    $exe = Find-Uv
-    if ($exe) { return $exe }
-    if ($NoInstall) { throw 'uv is unavailable; installation is disabled by -NoInstall.' }
-    try {
-        Install-WinGetPackage 'astral-sh.uv'
-    } catch {
-        # 0x8A15005C = APPINSTALLER_CLI_ERROR_EXTRACT_ARCHIVE_FAILED.
-        # Do not bypass other failures (e.g. hash mismatch or policy blocks).
-        if ($_.Exception.Message -ne 'WinGet failed for astral-sh.uv (-1978335140).') { throw }
-        Write-Warning $_.Exception.Message
-        Write-Warning 'WinGet could not extract the uv archive. Trying the official PyPI wheel instead.'
-        Refresh-Path
-        $exe = Find-Uv
-        if ($exe) { return $exe }
-        return (Install-TemporaryUv $Python)
-    }
-    $exe = Find-Uv
-    if (-not $exe) { throw 'uv was not found or cannot run after provisioning.' }
-    return $exe
-}
 function Ensure-Aqt {
     if ($script:aqtPython) { return $script:aqtPython }
     if ($NoInstall) { throw 'A missing toolchain cannot be installed with -NoInstall.' }
-    $python = Ensure-Python
-    $uv = Ensure-Uv $python
-    $venv = Join-Path $workDir 'aqt'
-    $exe = Join-Path $venv 'Scripts\python.exe'
-    Step "Preparing isolated aqtinstall $aqtVersion environment with uv"
-
-    # Ignore inherited uv settings that could redirect the environment, package
-    # index or installation target. Restore them even if provisioning fails.
-    $uvEnvironment = @{}
+    $venv = Join-Path $BaseDir "aqt-$aqtVersion"
+    $exe = Join-Path $venv 'Scripts/python.exe'
+    Assert-PortableDirectory $venv
+    if (Test-Path -LiteralPath $venv) {
+        Assert-PortableDirectory (Join-Path $venv 'Scripts')
+        if (-not (Test-Python $exe) -or (Capture $exe @('-I','-c',"import importlib.metadata as m; print(m.version('aqtinstall'))")) -ne $aqtVersion) {
+            throw "Incompatible aqtinstall environment. Inspect or move it aside: $venv"
+        }
+        Run $exe @('-I','-m','aqt','version')
+        $script:aqtPython = $exe
+        return $exe
+    }
+    $saved = @{}
+    $created = $false
     try {
         foreach ($entry in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'UV_*' })) {
-            $uvEnvironment[$entry.Name] = $entry.Value
-            [Environment]::SetEnvironmentVariable($entry.Name, $null, 'Process')
+            $saved[$entry.Name] = $entry.Value
+            [Environment]::SetEnvironmentVariable($entry.Name,$null,'Process')
         }
+        $env:UV_CACHE_DIR = Join-Path $BaseDir 'uv-cache'
+        $env:UV_PYTHON_INSTALL_DIR = Join-Path $BaseDir 'Python'
+        $env:UV_PYTHON_INSTALL_REGISTRY = '0'
+        $env:UV_PYTHON_NO_REGISTRY = '1'
+        Assert-PortableDirectory $env:UV_CACHE_DIR
+        Assert-PortableDirectory $env:UV_PYTHON_INSTALL_DIR
+        $python = Find-Python
+        $uv = Find-Uv
+        if ($uv -and -not $python) {
+            try {
+                $help = Capture $uv @('--no-config','python','install','--help')
+                if ($help -notmatch '--no-bin' -or $help -notmatch '--no-registry') { $uv = '' }
+            } catch { $uv = '' }
+        }
+        if (-not $uv) {
+            $uv = Get-PortableTool $BaseDir 'uv' 'astral-sh/uv' '^uv-x86_64-pc-windows-msvc\.zip$' 'uv.exe' '^uv \d+\.'
+        }
+        if (-not $python) {
+            # Reuse an existing managed interpreter without checking for upgrades.
+            $find = @('--no-config','--no-python-downloads','python','find','--no-project','--system','--managed-python','3.12')
+            try { $python = Capture $uv $find } catch { $python = '' }
+            if (-not $python) {
+                Step 'Preparing private Python runtime for aqtinstall'
+                Run $uv @('--no-config','python','install','--no-bin','--no-registry','3.12')
+                $python = Capture $uv $find
+            }
+            if (-not (Test-Python $python)) { throw "Incompatible managed Python: $python" }
+        }
+        Step "Preparing isolated aqtinstall $aqtVersion environment"
+        # Create at the final path because virtual environments are not relocatable.
+        New-Item -ItemType Directory -Path $venv -ErrorAction Stop | Out-Null
+        $created = $true
         Run $uv @('--no-config','--no-python-downloads','venv','--python',$python,$venv)
         Run $uv @('--no-config','--no-python-downloads','pip','install','--python',$exe,'--index-url','https://pypi.org/simple',"aqtinstall==$aqtVersion")
+        Run $exe @('-I','-m','aqt','version')
+        $script:aqtPython = $exe
+        return $exe
     } finally {
-        foreach ($name in $uvEnvironment.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $uvEnvironment[$name], 'Process')
+        foreach ($name in @('UV_CACHE_DIR','UV_PYTHON_INSTALL_DIR','UV_PYTHON_INSTALL_REGISTRY','UV_PYTHON_NO_REGISTRY')) {
+            [Environment]::SetEnvironmentVariable($name,$null,'Process')
         }
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name],'Process') }
+        if ($created -and -not $script:aqtPython -and [IO.Directory]::Exists($venv)) { [IO.Directory]::Delete($venv,$true) }
     }
-    Run $exe @('-m','aqt','version')
-    $script:aqtPython = $exe
-    return $exe
 }
+
 function Get-ArtworkSource([string] $Name, [string] $Revision) {
     $url = "https://github.com/smplayer-dev/$Name.git"
     $cache = Join-Path $BaseDir "$Name-$Revision"
@@ -805,7 +1018,7 @@ try {
     New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null
     $cacheLock = [IO.File]::Open((Join-Path $BaseDir '.bootstrap.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     if ($standalone) {
-        $git = Ensure-Git
+        $git = Ensure-Git $BaseDir
         if (-not (Test-Path -LiteralPath $RepoDir)) {
             Step 'Cloning official SMPlayer master branch'
             $cloneStage = New-StagingPath $parent '.smplayer-clone-'
@@ -825,10 +1038,10 @@ try {
             }
         }
     } else {
-        $git = if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) { Ensure-Git } else { Find-Git }
+        $git = if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) { Ensure-Git $BaseDir } else { Find-Git }
     }
     if (-not (Test-Source $RepoDir)) { throw 'Source checkout validation failed.' }
-    if (-not $NoThemes -and -not $git) { $git = Ensure-Git }
+    if (-not $NoThemes -and -not $git) { $git = Ensure-Git $BaseDir }
     $sourceStatus = $null
     $revision = '0'
     $commit = 'unknown (source archive)'
@@ -871,7 +1084,7 @@ try {
             New-Item -ItemType Directory -Path $stage | Out-Null
             if ($needQt) {
                 Step "Downloading Qt $qtVersion ($($kit.Arch))"
-                Run $python @('-m','aqt','install-qt','-O',$stage,'windows','desktop',$qtVersion,$kit.Arch)
+                Run $python @('-I','-m','aqt','install-qt','-O',$stage,'windows','desktop',$qtVersion,$kit.Arch)
                 $stagedQt = Join-Path $stage "$qtVersion/$($kit.QtFolder)"
                 Assert-Files $stagedQt $qtRequired
                 # The kit is relocated to the original script's descriptive cache directory.
@@ -880,7 +1093,7 @@ try {
             }
             if ($needMingw) {
                 Step "Downloading MinGW $gccVersion x64"
-                Run $python @('-m','aqt','install-tool','-O',$stage,'windows','desktop','tools_mingw',$kit.Tool)
+                Run $python @('-I','-m','aqt','install-tool','-O',$stage,'windows','desktop','tools_mingw',$kit.Tool)
                 $stagedMingw = Join-Path $stage "Tools/$($kit.CompilerFolder)"
                 Assert-Files $stagedMingw $mingwRequired
                 [IO.Directory]::Move($stagedMingw,$mingwRoot)
@@ -946,14 +1159,14 @@ try {
                     $sslStage = Join-Path $workDir 'ssl-stage'
                     New-Item -ItemType Directory -Path $sslStage | Out-Null
                     Step 'Checking legacy OpenSSL availability on Qt mirrors'
-                    $tools = (Capture $python @('-m','aqt','list-tool','windows','desktop')) -split '\s+'
+                    $tools = (Capture $python @('-I','-m','aqt','list-tool','windows','desktop')) -split '\s+'
                     $found = $false
                     foreach ($tool in @('tools_openssl_x64','tools_openssl')) {
                         if ($tool -notin $tools) { continue }
-                        $variants = (Capture $python @('-m','aqt','list-tool','windows','desktop',$tool)) -split '\s+'
+                        $variants = (Capture $python @('-I','-m','aqt','list-tool','windows','desktop',$tool)) -split '\s+'
                         $variant = 'qt.tools.openssl.win_x64'
                         if ($variant -notin $variants) { continue }
-                        Run $python @('-m','aqt','install-tool','-O',$sslStage,'windows','desktop',$tool,$variant)
+                        Run $python @('-I','-m','aqt','install-tool','-O',$sslStage,'windows','desktop',$tool,$variant)
                         $pairs = @(Get-ChildItem -LiteralPath $sslStage -Filter $sslFiles[0] -File -Recurse | Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName $sslFiles[1]) -PathType Leaf })
                         if ($pairs.Count -ne 1) { throw 'No unique matching OpenSSL 1.1 x64 DLL pair was found.' }
                         $sslReady = Join-Path $workDir 'ssl-ready'
