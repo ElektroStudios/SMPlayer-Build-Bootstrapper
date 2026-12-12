@@ -2,7 +2,7 @@
 
 ## Existing implementation to preserve
 
-The supplied version selects a prebuilt Qt 5.15.2 kit (`win64_mingw81`) and Qt-distributed MinGW 8.1.0 x64 (`tools_mingw`, `qt.tools.win64_mingw810`). These are selected project baseline versions, not extracted upstream minimums. Use the script as the authority for exact current selectors and package IDs. The Qt and MinGW cache roots are currently `Qt-5.15.2` and `MinGW-8.1.0`.
+Read the Qt 5 version, architecture and MinGW package from .github/workflows/build-windows-64.yml. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning. Keep the pre-existing Qt-<version> cache name for win64_mingw81. Qualify other Qt cache names by architecture. Python, uv and aqtinstall are provisioning choices. Verify the qmake prefix, Qt version, GCC version and target before building.
 
 - Git: `Find-Git` / `Ensure-Git`, reuse and probe actual executable; install `Git.Git` only when needed. WinGet: probe actual CLI, not an app execution alias; try existing App Installer registration, then official `Microsoft.WinGet.Client` recovery from verified PSGallery if required. Keep Windows/AppX prerequisites and explicit error reporting.
 - Python: `Find-Python` / `Ensure-Python`, use supported x64 interpreter, check real version and architecture, reject nonfunctional Microsoft Store alias. Current supported range is Python 3.9–3.13 and fallback package is `Python.Python.3.12`. A future range change requires aqtinstall and uv compatibility evidence.

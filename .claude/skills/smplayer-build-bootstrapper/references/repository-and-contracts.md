@@ -21,10 +21,18 @@
 
 ## Current implementation (verify on every relevant change)
 
-The attached script uses Qt 5.15.2 `win64_mingw81`, MinGW 8.1.0 x64, aqtinstall 3.3.0, compatible Python 3.9–3.13 x64 and uv. These are observed baseline selections, not upstream minimum requirements or permanent mandates. The `aqt` installer obtains the Qt and matching MinGW tool packages from the Qt distribution infrastructure. `Qt-5.15.2` and `MinGW-8.1.0` are existing cache directory names, not a dynamic ABI-aware cache scheme. It currently does not discover arbitrary preinstalled Qt/MinGW kits or query WinLibs releases. UPX is not used or provisioned. Do not confuse proposed discovery, verification, cache or compression rules with implemented runtime features.
+Read the Qt 5 version, architecture and MinGW package from .github/workflows/build-windows-64.yml. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning. Keep the pre-existing Qt-<version> cache name for win64_mingw81. Qualify other Qt cache names by architecture. Python, uv and aqtinstall are provisioning choices. Verify the qmake prefix, Qt version, GCC version and target before building.
 
 Flow: validate host -> select target -> validate paths and options -> display settings -> confirm -> lock cache -> acquire/validate source -> capture Git revision/status -> provision missing kits -> verify required files and selected versions -> isolate PATH and Qt environment -> shared GCC web server and translations -> separate out-of-source qmake/make build for each edition -> deploy runtime, plugins, translations, shortcuts, notices and optional components per edition -> validate output and write build information -> publish unique timestamped directory -> restore process environment and release resources.
 
 Outputs: `smplayer.exe`, `simple_web_server.exe`, matching Qt/MinGW libraries, `qt.conf`, `platforms/qwindows.dll`, translations, applicable shortcuts/notices, `build-info.txt` and optional files. The recorded SHA-256 is for the generated SMPlayer executable, not a claim that all dependency archives received independent SHA-256 verification. Output is the frontend and runtime files, not a complete official distribution or NSIS installer. Actual media playback requires a compatible external engine.
 
 Read the current script and README before changing these contracts. Keep examples, version statements and requirements aligned with verified behavior; do not duplicate changing constants across agent instructions as normative requirements.
+
+## Output, dependencies and verification
+
+Read the Qt 5 version, architecture and MinGW package from .github/workflows/build-windows-64.yml. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning.
+
+Reuse compatible cached kits and separate Qt builds for different MinGW architectures. Keep the independent Portable and Standard packaging layouts.
+
+Use regional grouping for displayed counts and sizes. Keep versions, checksums, identifiers and machine inputs literal. Run the offline scripts in `tests/` individually with `-NoProfile` (`Test-Downloads.ps1`, `Test-Menu.ps1`, `Test-Requirements.ps1`, `Test-Targets.ps1`).

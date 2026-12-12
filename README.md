@@ -25,13 +25,13 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 These screenshots show an earlier release. Version 1.2 adds a target menu before the configuration summary.
 
 <p align="center">
-  <img src="./screenshots/01.png" width="48%" alt="01" />
-  <img src="./screenshots/02.png" width="48%" alt="02" />
+  <img src="./images/screenshot_01.png" width="48%" alt="01" />
+  <img src="./images/screenshot_02.png" width="48%" alt="02" />
 </p>
 
 <p align="center">
-  <img src="./screenshots/03.png" width="48%" alt="03" />
-  <img src="./screenshots/04.png" width="48%" alt="04" />
+  <img src="./images/screenshot_03.png" width="48%" alt="03" />
+  <img src="./images/screenshot_04.png" width="48%" alt="04" />
 </p>
 
 ## Features
@@ -60,8 +60,8 @@ Type the option number and press **Enter**. You can edit your choice before subm
 | Python | Reuses a compatible 64-bit Python 3.9–3.13 interpreter or installs `Python.Python.3.12` through WinGet. Required only for toolchain or optional OpenSSL downloads. |
 | [uv](https://github.com/astral-sh/uv) | Reuses a working installation or installs `astral-sh.uv` through WinGet. If WinGet fails to extract the archive (`0x8A15005C`), the script falls back to the official PyPI wheel in a separate temporary Python environment. Other WinGet errors remain fatal. Creates the temporary aqtinstall environment and installs its packages; required only when provisioning the toolchain or optional OpenSSL. |
 | aqtinstall | Installs version 3.3.0 from PyPI using `uv pip install` into an isolated environment created with `uv venv`, without modifying the system Python environment. |
-| Qt | Downloads Qt 5.15.2 (`win64_mingw81`) into `Qt-5.15.2` when the cached kit is missing. |
-| MinGW | Downloads MinGW 8.1.0 x64 into `MinGW-8.1.0` when the cached compiler is missing. |
+| Qt | Uses the Qt 5 kit selected by the Windows x64 workflow. Checks qmake version and prefix. |
+| MinGW | Uses the matching x64 Qt tools package and verifies the compiler version and target. |
 | OpenSSL 1.1 | Optional legacy runtime dependency. Use `-IncludeLegacyOpenSsl` to attempt provisioning from Qt mirrors, or `-OpenSslDir` to use an existing matching DLL pair. Not installed by default. |
 
 Cached Qt and MinGW files and versions are checked before compilation. Incomplete or incompatible existing caches cause an explicit error rather than being silently overwritten. No Visual Studio, MSVC, CMake, or separate PowerShell 7 installation is required by this build configuration.
@@ -119,6 +119,12 @@ During WinGet recovery, the script reports NuGet provider installation, the Micr
 Git, Python, uv, Qt, MinGW and WinGet do not need to be manually installed beforehand on a supported environment.
 
 ## Usage
+
+### Windows x64 workflow and cached kits
+
+The script reads the Qt 5 version, architecture and MinGW package from `.github/workflows/build-windows-64.yml`. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning.
+
+The script reuses compatible cached kits and separates Qt builds by MinGW architecture. It runs qmake directly and packages Portable and Standard editions independently.
 
 ### Option 1 — Run the standalone script (recommended)
 
@@ -246,7 +252,7 @@ SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not
 
 - **Windows Server Core and stripped-down Windows installations:** Not supported. Automatic WinGet setup depends on supported Windows App Installer and AppX/MSIX infrastructure.
 - **Architecture:** Targets x64 only. No x86 or ARM64 toolchain is provisioned.
-- **Legacy toolchain:** Qt 5.15.2 and MinGW 8.1.0 are deliberately retained from the original build script. They are old versions, and compatibility with future upstream commits or mirror changes is not guaranteed. The script is not a bit-for-bit reproducible build system.
+- **Workflow example** — Qt 5.15.2 and MinGW 8.1.0 illustrate the directory layout above. They are old versions, and compatibility with future upstream commits or mirror changes is not guaranteed. The script is not a bit-for-bit reproducible build system.
 - **Legacy HTTPS:** OpenSSL 1.1.1 reached end-of-life in September 2023. It is not downloaded by default. Qt HTTPS-dependent functionality may be unavailable without compatible DLLs. The optional legacy download can fail if Qt mirrors no longer carry those files.
 - **Application deployment:** The output contains the compiled SMPlayer frontend and runtime files, not the complete official NSIS installer or official portable distribution. External playback engines, themes, skins, yt-dlp and other optional components are outside the default build scope.
 - **Validation:** Earlier Windows x64 runs covered dependency provisioning, native compilation and Qt runtime deployment. The bootstrapper checks required output files and records the executable SHA-256 checksum in `build-info.txt`. The manual deployment fallback additionally checks static PE imports against the deployed files, selected toolchains and local Windows system directory. Existing cached kits are not repaired automatically; move an incomplete cache aside and rerun the script.
@@ -254,6 +260,8 @@ SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not
 Run the offline checks from the repository root with PowerShell. These tests use simulated native tools and do not install dependencies.
 
 ```powershell
+.\tests\Test-Menu.ps1
+.\tests\Test-Requirements.ps1
 .\tests\Test-Targets.ps1
 .\tests\Test-Downloads.ps1
 ```

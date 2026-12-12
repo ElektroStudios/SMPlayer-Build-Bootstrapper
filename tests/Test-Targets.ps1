@@ -65,7 +65,7 @@ try {
     $transTemp = Join-Path $fixture 'translations'
     $webExe = Join-Path $fixture 'simple_web_server.exe'
     $qmake = 'qmake'; $make = 'make'; $Jobs = 4
-    $qtVersion = 'fixture'; $qtDeploymentPathsValid = $true
+    $gccVersion = 'fixture'; $qtVersion = 'fixture'; $qtDeploymentPathsValid = $true
     $revision = '1'; $commit = 'fixture'; $sourceStatus = $null
     $MpvDir = ''; $OpenSslDir = ''
     foreach ($folder in @($RepoDir,$qtBin,$mingwBin,$transTemp,(Join-Path $qtRoot 'plugins/platforms'))) {

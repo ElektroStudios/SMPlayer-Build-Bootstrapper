@@ -14,7 +14,7 @@
 .DESCRIPTION
     Clones the official master branch when run outside an existing SMPlayer checkout.
     Reuses compatible tools and installs missing Git, WinGet, Python, uv, aqtinstall,
-    Qt 5.15.2 and MinGW 8.1.0 as needed. Builds outside the source tree and deploys
+    Qt 5 and MinGW as declared by the Windows x64 workflow. Builds outside the source tree and deploys
     the frontend to a new timestamped directory. Playback engines are separate.
 .PARAMETER RepoDir
     Existing SMPlayer checkout to build. No source update is performed in this mode.
@@ -80,7 +80,6 @@ foreach ($name in @('QTDIR','QT_PLUGIN_PATH','QT_QPA_PLATFORM_PLUGIN_PATH','QML_
     $qtEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
 }
 $sourceUrl = 'https://github.com/smplayer-dev/smplayer.git'
-$qtVersion = '5.15.2'
 $aqtVersion = '3.3.0'
 $workDir = ''
 $cloneStage = ''
@@ -395,7 +394,48 @@ function Build-Artwork([string] $Source, [string] $Name, [string] $Destination, 
             Copy-Item -LiteralPath (Join-Path $from 'main.css') -Destination $to
         }
     }
-    Write-Host "Compiled $($resources.Count) resources from $Name."
+    Write-Host "Compiled $($resources.Count.ToString('N0')) resources from $Name."
+}
+
+# Parse only literal inputs of the Windows x64 Qt action. Never run workflow code.
+function Read-WindowsKit([string] $Root) {
+    $path = Join-Path $Root '.github/workflows/build-windows-64.yml'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Windows x64 workflow: $path" }
+    $lines = [IO.File]::ReadAllLines($path)
+    $found = 0
+    $indent = -1
+    $inputs = @{}
+    foreach ($line in $lines) {
+        if ($line -match '^\s*(#|$)') { continue }
+        if ($line -match '^([ ]*)(?:- +)?uses: +["'']?jurplel/install-qt-action@[^\s"''#]+["'']? *(?:#.*)?$') {
+            $found++
+            $indent = $Matches[1].Length
+            continue
+        }
+        if ($indent -lt 0) { continue }
+        if ($line.Length - $line.TrimStart().Length -lt $indent -or $line -match '^ *- ') { $indent = -1; continue }
+        if ($line -match '^ +(version|arch|tools): *(.*)$') {
+            $key = $Matches[1]
+            $raw = $Matches[2]
+            if ($inputs.ContainsKey($key) -or $raw -notmatch '^(["'']?)([a-zA-Z0-9_.,-]+)\1 *(?:#.*)?$') {
+                throw "Unsupported or repeated Qt input: $key"
+            }
+            $inputs[$key] = $Matches[2]
+        }
+    }
+    if ($found -ne 1 -or $inputs.version -notmatch '^5\.\d+\.\d+$' -or
+        $inputs.arch -notmatch '^win64_mingw\d{2,3}$' -or
+        $inputs.tools -notmatch '^tools_mingw,(qt\.tools\.win64_mingw([1-9][0-9]?)([0-9])([0-9]))$') {
+        throw "Expected one literal Qt 5 / MinGW x64 kit in $path. Review the workflow before provisioning."
+    }
+    $tool = $Matches[1]
+    $gcc = "$($Matches[2]).$($Matches[3]).$($Matches[4])"
+    $arch = $inputs.arch.Substring(6)
+    if ($tool -cne "qt.tools.win64_$arch$($Matches[4])") { throw 'Qt and MinGW kit identifiers disagree.' }
+    return [pscustomobject]@{
+        Qt=$inputs.version; Arch=$inputs.arch; Tool=$tool; GCC=$gcc
+        QtFolder="${arch}_64"; CompilerFolder="${arch}$($Matches[4])_64"
+    }
 }
 
 function Test-Source([string] $Path) {
@@ -495,7 +535,7 @@ function Complete-ManualDeployment([string] $Target, [string] $QtBin, [string] $
             throw "Unresolved imported dependency '$dll' required by '$file'."
         }
     }
-    Write-Host "Validated x64 PE imports for $($visited.Count) deployed binaries."
+    Write-Host "Validated x64 PE imports for $($visited.Count.ToString('N0')) deployed binaries."
 }
 
 # One qmake tree per edition prevents stale Makefiles and objects crossing builds.
@@ -604,7 +644,7 @@ function Build-Edition([ValidateSet('Portable','Standard')] [string] $Edition, [
     Assert-Files $PublishStage @('smplayer.exe','simple_web_server.exe','qt.conf','Qt5Core.dll','Qt5Gui.dll','Qt5Network.dll','Qt5Qml.dll','Qt5Widgets.dll','Qt5Xml.dll','platforms\qwindows.dll','libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
     if ((Get-Item -LiteralPath (Join-Path $PublishStage 'smplayer.exe')).Length -eq 0) { throw "Empty executable for $Edition." }
     $hash = (Get-FileHash -LiteralPath (Join-Path $PublishStage 'smplayer.exe') -Algorithm SHA256).Hash
-    $manifest = @("Source: $RepoDir","Git commit: $commit","Revision: $revision","Edition: $Edition","Qt: $qtVersion","MinGW: 8.1.0 x64","smplayer.exe SHA-256: $hash")
+    $manifest = @("Source: $RepoDir","Git commit: $commit","Revision: $revision","Edition: $Edition","Qt: $qtVersion","MinGW: $gccVersion x64","smplayer.exe SHA-256: $hash")
     foreach ($package in $artwork.Keys) { $manifest += "${package}: $($artwork[$package])" }
     [IO.File]::WriteAllLines((Join-Path $PublishStage 'build-info.txt'),[string[]]$manifest,[Text.Encoding]::UTF8)
     return $hash
@@ -717,18 +757,14 @@ try {
         Assert-Files $MpvDir @('mpv.exe')
         if (Is-Within $DistDir $MpvDir) { throw 'MpvDir cannot contain the output root.' }
     }
-    $qtRoot = Join-Path $BaseDir "Qt-$qtVersion"
-    $mingwRoot = Join-Path $BaseDir 'MinGW-8.1.0'
-    $qtBin = Join-Path $qtRoot 'bin'
-    $mingwBin = Join-Path $mingwRoot 'bin'
     Step 'SMPlayer - Build configuration'
     Write-Host "Source      : $RepoDir"
     Write-Host "Source mode : $(if ($standalone) { 'Standalone' } else { 'Existing checkout' })"
-    Write-Host "Toolchain   : $BaseDir (Qt $qtVersion / MinGW 8.1.0 x64)"
+    Write-Host "Toolchain   : $BaseDir (Qt / MinGW from Windows x64 workflow)"
     Write-Host "Output      : $DistDir"
     Write-Host "Target      : $selectedTarget"
     Write-Host "Themes      : $(if ($NoThemes) { 'Skipped' } else { 'Official icon themes and skins (Git cache in toolchain)' })"
-    Write-Host "Jobs        : $Jobs"
+    Write-Host "Jobs        : $($Jobs.ToString('N0'))"
     Write-Host "Update      : $UpdateSource"
     Write-Host "Install     : $(-not $NoInstall)"
     Write-Host "Legacy TLS  : $(if ($OpenSslDir) { $OpenSslDir } elseif ($IncludeLegacyOpenSsl) { 'Opt-in download' } else { 'Not bundled' })"
@@ -773,6 +809,16 @@ try {
         $sourceStatus = Capture $git @('-C',$RepoDir,'status','--porcelain','--untracked-files=all')
         if ((Capture $git @('-C',$RepoDir,'rev-parse','--is-shallow-repository')) -eq 'true') { Write-Warning 'Shallow checkout: the generated revision is based on available history only.' }
     } else { Write-Warning 'Source archive: generated revision is 0.' }
+    $kit = Read-WindowsKit $RepoDir
+    $qtVersion = $kit.Qt
+    $gccVersion = $kit.GCC
+    Write-Host "Required kit: Qt $qtVersion ($($kit.Arch)), MinGW $gccVersion x64"
+    # Keep the original cache name for the previously supported MinGW ABI.
+    $qtCacheName = if ($kit.Arch -eq 'win64_mingw81') { "Qt-$qtVersion" } else { "Qt-$qtVersion-$($kit.Arch)" }
+    $qtRoot = Join-Path $BaseDir $qtCacheName
+    $mingwRoot = Join-Path $BaseDir "MinGW-$gccVersion"
+    $qtBin = Join-Path $qtRoot 'bin'
+    $mingwBin = Join-Path $mingwRoot 'bin'
     $workDir = Join-Path $BaseDir ('_build_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $workDir | Out-Null
     $qtRequired = @('bin\qmake.exe','bin\lrelease.exe','bin\windeployqt.exe','bin\Qt5Core.dll','bin\Qt5Gui.dll','bin\Qt5Network.dll','bin\Qt5Qml.dll','bin\Qt5Widgets.dll','bin\Qt5Xml.dll','plugins\platforms\qwindows.dll')
@@ -789,18 +835,18 @@ try {
             $stage = Join-Path $workDir 'aqt-stage'
             New-Item -ItemType Directory -Path $stage | Out-Null
             if ($needQt) {
-                Step "Downloading Qt $qtVersion (win64_mingw81)"
-                Run $python @('-m','aqt','install-qt','-O',$stage,'windows','desktop',$qtVersion,'win64_mingw81')
-                $stagedQt = Join-Path $stage "$qtVersion\mingw81_64"
+                Step "Downloading Qt $qtVersion ($($kit.Arch))"
+                Run $python @('-m','aqt','install-qt','-O',$stage,'windows','desktop',$qtVersion,$kit.Arch)
+                $stagedQt = Join-Path $stage "$qtVersion/$($kit.QtFolder)"
                 Assert-Files $stagedQt $qtRequired
                 # The kit is relocated to the original script's descriptive cache directory.
                 [IO.File]::WriteAllText((Join-Path $stagedQt 'bin\qt.conf'),"[Paths]`r`nPrefix=..`r`n",[Text.Encoding]::ASCII)
                 [IO.Directory]::Move($stagedQt,$qtRoot)
             }
             if ($needMingw) {
-                Step 'Downloading MinGW 8.1.0 x64'
-                Run $python @('-m','aqt','install-tool','-O',$stage,'windows','desktop','tools_mingw','qt.tools.win64_mingw810')
-                $stagedMingw = Join-Path $stage 'Tools\mingw810_64'
+                Step "Downloading MinGW $gccVersion x64"
+                Run $python @('-m','aqt','install-tool','-O',$stage,'windows','desktop','tools_mingw',$kit.Tool)
+                $stagedMingw = Join-Path $stage "Tools/$($kit.CompilerFolder)"
                 Assert-Files $stagedMingw $mingwRequired
                 [IO.Directory]::Move($stagedMingw,$mingwRoot)
             }
@@ -824,7 +870,7 @@ try {
         if (-not $qtDeploymentPathsValid) {
             Write-Warning "Unexpected Qt deployment paths reported by qmake: plugins='$qtPluginPath'; binaries='$qtLibraryPath'. Explicit deployment will be used."
         }
-        if ((Capture $gcc @('-dumpfullversion','-dumpversion')) -cne '8.1.0' -or (Capture $gcc @('-dumpmachine')) -cne 'x86_64-w64-mingw32') { throw 'Unexpected MinGW compiler version or target architecture.' }
+        if ((Capture $gcc @('-dumpfullversion','-dumpversion')) -cne $gccVersion -or (Capture $gcc @('-dumpmachine')) -cne 'x86_64-w64-mingw32') { throw 'Unexpected MinGW compiler version or target architecture.' }
         Step 'Generating revision header'
         if (Test-Path -LiteralPath (Join-Path $RepoDir 'src\svn_revision.h')) { Write-Warning 'An existing src\svn_revision.h may take precedence over the generated header. It will not be overwritten.' }
         [IO.File]::WriteAllText((Join-Path $workDir 'svn_revision.h'),"#define SVN_REVISION `"$revision`"`r`n",[Text.Encoding]::ASCII)
