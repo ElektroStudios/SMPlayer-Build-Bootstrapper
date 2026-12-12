@@ -42,7 +42,10 @@ Write-Host 'PASS: empty and invalid input, explicit targets, exit, legacy flags 
 # Only the native tool execution is simulated.
 function Run([string] $Exe, [string[]] $Arguments) {
     $label = Split-Path -Leaf (Get-Location).Path
-    if ($Exe -eq 'qmake') {
+    if ($Exe -eq 'rcc') {
+        if ($Arguments[0] -ne '-binary' -or $Arguments[2] -ne '-o') { throw 'Incorrect rcc command' }
+        [IO.File]::WriteAllText($Arguments[3],'resource')
+    } elseif ($Exe -eq 'qmake') {
         $script:commands += $label
         if (($Arguments -contains 'DEFINES+=PORTABLE_APP') -ne ($label -eq 'Portable')) { throw 'Wrong qmake defines' }
     } elseif ($Exe -eq 'make') {
@@ -87,7 +90,22 @@ try {
         [IO.File]::WriteAllText((Join-Path $overrides "$name.qm"),'source')
     }
     [IO.File]::WriteAllText($webExe,'server')
-    foreach ($case in @('Portable','Standard','Both','Failure')) {
+    $artworkStage = Join-Path $fixture 'artwork'
+    $artwork = [ordered]@{'smplayer-themes'='icons-ref';'smplayer-skins'='skins-ref'}
+    foreach ($name in $artwork.Keys) {
+        $src = Join-Path $fixture $name
+        $id = if ($name -eq 'smplayer-themes') { 'Dark' } else { 'Black' }
+        $dir = Join-Path $src "themes/$id"
+        [void][IO.Directory]::CreateDirectory($dir)
+        [IO.File]::WriteAllText((Join-Path $src "themes/$id.qrc"),'source')
+        [IO.File]::WriteAllText((Join-Path $src 'COPYING_GPL.txt'),'license')
+        foreach ($file in @('README.txt','style.qss','main.css','unwanted.png')) {
+            [IO.File]::WriteAllText((Join-Path $dir $file),'data')
+        }
+        Build-Artwork $src $name $artworkStage 'rcc'
+    }
+    foreach ($case in @('Portable','Standard','Both','Failure','Skip')) {
+        if ($case -eq 'Skip') { $artwork.Clear() }
         $script:commands = @()
         $workDir = Join-Path $fixture "work-$case"
         $DistDir = Join-Path $fixture "output-$case"
@@ -101,6 +119,7 @@ try {
             if (@(Get-ChildItem -LiteralPath $DistDir -Force).Count -ne 1 -or -not (Test-Path -LiteralPath $prior)) { throw 'Failure leaked output or lost previous build' }
             continue
         }
+        if ($case -eq 'Skip') { $case = 'Standard' }
         Publish-Editions $case
         $result = @(Get-ChildItem -LiteralPath $DistDir -Directory -Force)
         if ($result.Count -ne 1 -or $result[0].Name -like '.staging-*') { throw 'Unexpected published layout' }
@@ -117,6 +136,11 @@ try {
                 [IO.File]::ReadAllText((Join-Path $languages 'qtbase_es.qm')) -ne 'kit') { throw 'Incorrect catalog precedence' }
             $exe = Join-Path $folder 'smplayer.exe'
             $manifest = Get-Content -LiteralPath (Join-Path $folder 'build-info.txt')
+            if ($artwork.Count) {
+                Assert-Files $folder @('themes/Dark/Dark.rcc','themes/Dark/style.qss','themes/Dark/README.txt','themes/Black/Black.rcc','themes/Black/main.css','licenses/smplayer-skins/COPYING_GPL.txt','licenses/smplayer-themes/COPYING_GPL.txt')
+                if (@(Get-ChildItem (Join-Path $folder 'themes') -Recurse -File).Count -ne 5) { throw 'Unexpected artwork files' }
+                if ($manifest -notcontains 'smplayer-skins: skins-ref' -or $manifest -notcontains 'smplayer-themes: icons-ref') { throw 'Missing artwork revisions' }
+            } elseif (Test-Path -LiteralPath (Join-Path $folder 'themes')) { throw 'Unexpected theme deployment' }
             $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
             if ([IO.File]::ReadAllText($exe) -cne $label -or $manifest -cnotcontains "Edition: $label" -or $manifest -cnotcontains "smplayer.exe SHA-256: $hash") { throw 'Invalid distribution identity' }
             Assert-Files $folder @('translations/sample.qm','simple_web_server.exe','platforms/qwindows.dll')

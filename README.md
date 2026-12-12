@@ -72,7 +72,8 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 - Builds `smplayer.exe` with qmake and `mingw32-make` and compiles `simple_web_server.exe` with GCC.
 - Deploys Qt dependencies and plugins using `windeployqt`, supplemented by explicit runtime and plugin checks. If qmake reports unexpected deployment paths or `windeployqt` cannot discover the Windows platform plugin, deploys the selected Qt and MinGW files directly and checks their x64 PE imports using MinGW `objdump`. Other `windeployqt` failures remain fatal. A local `qt.conf` makes the runtime plugin paths relative to the application directory.
 - Compiles SMPlayer translations and copies only Qt language catalogs (`qt_<locale>.qm` and `qtbase_<locale>.qm`), default shortcuts and upstream license notices. SMPlayer's `qt-translations` directory takes precedence for `qt_<locale>.qm`.
-- External icon themes and skins from the separate `smplayer-themes` and `smplayer-skins` projects are not built or bundled.
+- Builds 26 icon themes from [smplayer-themes](https://github.com/smplayer-dev/smplayer-themes) and 6 skins from [smplayer-skins](https://github.com/smplayer-dev/smplayer-skins) by default. Qt's `rcc` compiles the resources once per run. Both editions receive the compiled files, styles and notices under `themes/` and `licenses/`.
+- Git fetches pinned artwork revisions into separate directories under `-BaseDir` on first use, including when building an existing checkout. Later runs reuse clean copies. The revisions appear in `build-info.txt` and remain fixed with `-UpdateSource`. Use `-NoThemes` to skip both packages. With `-NoInstall`, Git must already be available for these sources.
 - Supports copying an existing mpv distribution into the output with `-MpvDir`.
 - Publishes a new timestamped output directory only after the required files have been checked. Records the source commit, build settings and executable SHA-256 checksum in `build-info.txt`.
 
@@ -99,6 +100,7 @@ During WinGet recovery, the script reports NuGet provider installation, the Micr
 | `-Target <name>` | Select `Portable`, `Standard` or `Both` without the menu. |
 | `-Portable <bool>` | Legacy PowerShell selector. `-Portable:$true` selects Portable and `-Portable:$false` selects Standard. Mutually exclusive with `-Target`. |
 | `-UpdateSource` | Fast-forward the existing official standalone clone. |
+| `-NoThemes` | Skip external icon themes and skins and their source downloads. |
 | `-NoInstall` | Disable missing prerequisite installation. |
 | `-AssumeYes` | Skip confirmation. Requires an explicit `-Target` or legacy `-Portable` value. |
 | `-NoPause` | Skip the final pause. |
@@ -168,6 +170,8 @@ SMPlayer-Build-Bootstrapper/
         ├── simple_web_server.exe
         ├── build-info.txt
         ├── platforms/
+        ├── themes/
+        ├── licenses/
         ├── translations/
         └── ...
 ```

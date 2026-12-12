@@ -30,6 +30,8 @@
     Both builds separate distributions under a single timestamped directory.
 .PARAMETER UpdateSource
     Fast-forward a clean, official standalone clone on master. Never resets local changes.
+.PARAMETER NoThemes
+    Skip external icon themes and skins, including their Git downloads.
 .PARAMETER NoInstall
     Do not install missing tools. Source cloning and updating are still allowed.
 .PARAMETER AssumeYes
@@ -65,7 +67,8 @@ param(
     [switch] $IncludeLegacyOpenSsl,
     [string] $OpenSslDir = '',
     [string] $MpvDir = '',
-    [ValidateSet('Portable','Standard','Both')] [string] $Target
+    [ValidateSet('Portable','Standard','Both')] [string] $Target,
+    [switch] $NoThemes
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -343,6 +346,58 @@ function Ensure-Aqt {
     $script:aqtPython = $exe
     return $exe
 }
+function Get-ArtworkSource([string] $Name, [string] $Revision) {
+    $url = "https://github.com/smplayer-dev/$Name.git"
+    $cache = Join-Path $BaseDir "$Name-$Revision"
+    $root = $cache
+    if (-not (Test-Path -LiteralPath $cache)) {
+        Step "Fetching $Name at $Revision"
+        $root = Join-Path $workDir $Name
+        Run $git @('init','--quiet',$root)
+        Run $git @('-C',$root,'remote','add','origin',$url)
+        Run $git @('-C',$root,'fetch','--depth=1','--no-tags','origin',$Revision)
+        Run $git @('-C',$root,'checkout','--quiet','--detach',$Revision)
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $root '.git') -PathType Container) -or
+        (Capture $git @('-C',$root,'remote','get-url','origin')) -ne $url -or
+        (Capture $git @('-C',$root,'rev-parse','HEAD')) -ne $Revision -or
+        (Capture $git @('-C',$root,'status','--porcelain','--untracked-files=all','--ignored'))) {
+        throw "Unexpected or modified artwork cache: $root. Move it aside to fetch a clean copy."
+    }
+    Assert-Files $root @('themes/Makefile','README.txt','COPYING_GPL.txt')
+    if ($root -ne $cache) { [IO.Directory]::Move($root,$cache) }
+    return $cache
+}
+
+function Build-Artwork([string] $Source, [string] $Name, [string] $Destination, [string] $Compiler) {
+    $icons = $Name -eq 'smplayer-themes'
+    $sourceThemes = Join-Path $Source 'themes'
+    $resources = @(Get-ChildItem -LiteralPath $sourceThemes -File -Filter '*.qrc' | Sort-Object Name)
+    if (-not $resources.Count) { throw "No Qt resources found in $sourceThemes" }
+    $notices = Join-Path $Destination "licenses/$Name"
+    New-Item -ItemType Directory -Path $notices -Force | Out-Null
+    Get-ChildItem -LiteralPath $Source -File | Where-Object { $_.Name -like 'COPYING*.txt' -or $_.Name -eq 'README.txt' } |
+        Copy-Item -Destination $notices
+    foreach ($resource in $resources) {
+        $id = $resource.BaseName
+        $from = Join-Path $sourceThemes $id
+        $to = Join-Path $Destination "themes/$id"
+        New-Item -ItemType Directory -Path $to | Out-Null
+        $output = Join-Path $to "$id.rcc"
+        Run $Compiler @('-binary',$resource.FullName,'-o',$output)
+        if (-not (Test-Path -LiteralPath $output -PathType Leaf) -or (Get-Item -LiteralPath $output).Length -eq 0) {
+            throw "Missing or empty Qt resource: $output"
+        }
+        if ($icons) {
+            Get-ChildItem -LiteralPath $from -File | Where-Object { $_.Name -like '*.qss' -or $_.Name -eq 'README.txt' } |
+                Copy-Item -Destination $to
+        } else {
+            Copy-Item -LiteralPath (Join-Path $from 'main.css') -Destination $to
+        }
+    }
+    Write-Host "Compiled $($resources.Count) resources from $Name."
+}
+
 function Test-Source([string] $Path) {
     foreach ($relative in @('src\smplayer.pro','src\version.cpp','webserver','src\translations')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Path $relative))) { return $false }
@@ -522,6 +577,9 @@ function Build-Edition([ValidateSet('Portable','Standard')] [string] $Edition, [
                 Copy-Item -Destination $transDst -Force
         }
     }
+    if ($artwork.Count) {
+        Get-ChildItem -LiteralPath $artworkStage -Directory | Copy-Item -Destination $PublishStage -Recurse
+    }
     $shortcutFiles = @()
     foreach ($dir in @((Join-Path $RepoDir 'src\shortcuts'),(Join-Path $RepoDir 'shortcuts'))) {
         if (Test-Path -LiteralPath $dir -PathType Container) { $shortcutFiles += @(Get-ChildItem -LiteralPath $dir -Filter '*.keys' -File) }
@@ -547,6 +605,7 @@ function Build-Edition([ValidateSet('Portable','Standard')] [string] $Edition, [
     if ((Get-Item -LiteralPath (Join-Path $PublishStage 'smplayer.exe')).Length -eq 0) { throw "Empty executable for $Edition." }
     $hash = (Get-FileHash -LiteralPath (Join-Path $PublishStage 'smplayer.exe') -Algorithm SHA256).Hash
     $manifest = @("Source: $RepoDir","Git commit: $commit","Revision: $revision","Edition: $Edition","Qt: $qtVersion","MinGW: 8.1.0 x64","smplayer.exe SHA-256: $hash")
+    foreach ($package in $artwork.Keys) { $manifest += "${package}: $($artwork[$package])" }
     [IO.File]::WriteAllLines((Join-Path $PublishStage 'build-info.txt'),[string[]]$manifest,[Text.Encoding]::UTF8)
     return $hash
 }
@@ -668,6 +727,7 @@ try {
     Write-Host "Toolchain   : $BaseDir (Qt $qtVersion / MinGW 8.1.0 x64)"
     Write-Host "Output      : $DistDir"
     Write-Host "Target      : $selectedTarget"
+    Write-Host "Themes      : $(if ($NoThemes) { 'Skipped' } else { 'Official icon themes and skins (Git cache in toolchain)' })"
     Write-Host "Jobs        : $Jobs"
     Write-Host "Update      : $UpdateSource"
     Write-Host "Install     : $(-not $NoInstall)"
@@ -702,6 +762,7 @@ try {
         $git = if (Test-Path -LiteralPath (Join-Path $RepoDir '.git')) { Ensure-Git } else { Find-Git }
     }
     if (-not (Test-Source $RepoDir)) { throw 'Source checkout validation failed.' }
+    if (-not $NoThemes -and -not $git) { $git = Ensure-Git }
     $sourceStatus = $null
     $revision = '0'
     $commit = 'unknown (source archive)'
@@ -716,6 +777,7 @@ try {
     New-Item -ItemType Directory -Path $workDir | Out-Null
     $qtRequired = @('bin\qmake.exe','bin\lrelease.exe','bin\windeployqt.exe','bin\Qt5Core.dll','bin\Qt5Gui.dll','bin\Qt5Network.dll','bin\Qt5Qml.dll','bin\Qt5Widgets.dll','bin\Qt5Xml.dll','plugins\platforms\qwindows.dll')
     $mingwRequired = @('bin\mingw32-make.exe','bin\gcc.exe','bin\g++.exe','bin\windres.exe','bin\libgcc_s_seh-1.dll','bin\libstdc++-6.dll','bin\libwinpthread-1.dll')
+    if (-not $NoThemes) { $qtRequired += 'bin/rcc.exe' }
     $needQt = -not (Test-Path -LiteralPath $qtRoot)
     $needMingw = -not (Test-Path -LiteralPath $mingwRoot)
     if (-not $needQt) { Assert-Files $qtRoot $qtRequired }
@@ -773,6 +835,17 @@ try {
         $webExe = Join-Path $workDir 'simple_web_server.exe'
         Run $gcc (@('-O2',"-I$webRoot") + $sources + @('-o',$webExe,'-lws2_32'))
         Assert-Files $workDir @('simple_web_server.exe')
+        $artwork = [ordered]@{}
+        $artworkStage = Join-Path $workDir 'artwork'
+        if (-not $NoThemes) {
+            $artwork['smplayer-themes'] = 'db50b8a875aa051faf4ab35471757fa1ece6e67e'
+            $artwork['smplayer-skins'] = 'c3d8454ffa2e97190a6da5c0fb8d62bafaa7de20'
+            foreach ($package in $artwork.Keys) {
+                $sourceRoot = Get-ArtworkSource $package $artwork[$package]
+                Step "Compiling $package"
+                Build-Artwork $sourceRoot $package $artworkStage (Join-Path $qtBin 'rcc.exe')
+            }
+        }
         Step 'Compiling and copying translations'
         $transTemp = Join-Path $workDir 'translations'
         New-Item -ItemType Directory -Path $transTemp | Out-Null
