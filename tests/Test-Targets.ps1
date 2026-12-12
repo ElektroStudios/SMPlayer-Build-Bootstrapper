@@ -76,6 +76,16 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $qtRoot 'plugins/platforms/qwindows.dll'),'plugin')
     [IO.File]::WriteAllText((Join-Path $transTemp 'sample.qm'),'translation')
+    $kitLanguages = Join-Path $qtRoot 'translations'
+    $overrides = Join-Path $RepoDir 'qt-translations'
+    [void][IO.Directory]::CreateDirectory($kitLanguages)
+    [void][IO.Directory]::CreateDirectory($overrides)
+    foreach ($name in @('qt_ja','qt_zh_CN','qtbase_es','qtbase_pt_BR','qt_help_es','qtdeclarative_es','qtmultimedia_de','qt_tools','qtbase_other')) {
+        [IO.File]::WriteAllText((Join-Path $kitLanguages "$name.qm"),'kit')
+    }
+    foreach ($name in @('qt_ja','qt_eu','qtbase_es','qt_help_fr','qtdeclarative_fr')) {
+        [IO.File]::WriteAllText((Join-Path $overrides "$name.qm"),'source')
+    }
     [IO.File]::WriteAllText($webExe,'server')
     foreach ($case in @('Portable','Standard','Both','Failure')) {
         $script:commands = @()
@@ -99,6 +109,12 @@ try {
         foreach ($label in $script:commands) {
             $folder = $result[0].FullName
             if ($case -eq 'Both') { $folder = Join-Path $folder $label }
+            $languages = Join-Path $folder 'translations'
+            $actual = @(Get-ChildItem -LiteralPath $languages -File | ForEach-Object { $_.Name })
+            $expected = @('sample.qm','qt_ja.qm','qt_eu.qm','qt_zh_CN.qm','qtbase_es.qm','qtbase_pt_BR.qm')
+            if (Compare-Object $expected $actual) { throw "Unexpected catalogs for $label - $actual" }
+            if ([IO.File]::ReadAllText((Join-Path $languages 'qt_ja.qm')) -ne 'source' -or
+                [IO.File]::ReadAllText((Join-Path $languages 'qtbase_es.qm')) -ne 'kit') { throw 'Incorrect catalog precedence' }
             $exe = Join-Path $folder 'smplayer.exe'
             $manifest = Get-Content -LiteralPath (Join-Path $folder 'build-info.txt')
             $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash

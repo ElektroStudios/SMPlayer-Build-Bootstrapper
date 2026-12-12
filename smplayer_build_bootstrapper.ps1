@@ -511,7 +511,15 @@ function Build-Edition([ValidateSet('Portable','Standard')] [string] $Edition, [
     Get-ChildItem -LiteralPath $transTemp -Filter '*.qm' -File | Copy-Item -Destination $transDst
     foreach ($dir in @((Join-Path $qtRoot 'translations'),(Join-Path $RepoDir 'qt-translations'))) {
         if (Test-Path -LiteralPath $dir -PathType Container) {
-            Get-ChildItem -LiteralPath $dir -Filter 'qt*.qm' -File | Copy-Item -Destination $transDst -Force
+            # SMPlayer loads qt and qtbase. Only qt locale overrides come from the source tree.
+            $catalogPattern = if ($dir -eq (Join-Path $qtRoot 'translations')) {
+                '^(?:qt|qtbase)_[a-z]{2}(?:_[A-Z]{2})?\.qm$'
+            } else {
+                '^qt_[a-z]{2}(?:_[A-Z]{2})?\.qm$'
+            }
+            Get-ChildItem -LiteralPath $dir -Filter '*.qm' -File |
+                Where-Object { $_.Name -match $catalogPattern } |
+                Copy-Item -Destination $transDst -Force
         }
     }
     $shortcutFiles = @()

@@ -71,7 +71,8 @@ Cached Qt and MinGW files and versions are checked before compilation. Incomplet
 - Generates the revision header from the Git commit count, where available.
 - Builds `smplayer.exe` with qmake and `mingw32-make` and compiles `simple_web_server.exe` with GCC.
 - Deploys Qt dependencies and plugins using `windeployqt`, supplemented by explicit runtime and plugin checks. If qmake reports unexpected deployment paths or `windeployqt` cannot discover the Windows platform plugin, deploys the selected Qt and MinGW files directly and checks their x64 PE imports using MinGW `objdump`. Other `windeployqt` failures remain fatal. A local `qt.conf` makes the runtime plugin paths relative to the application directory.
-- Compiles SMPlayer translations and copies Qt translations, default shortcuts and upstream license notices.
+- Compiles SMPlayer translations and copies only Qt language catalogs (`qt_<locale>.qm` and `qtbase_<locale>.qm`), default shortcuts and upstream license notices. SMPlayer's `qt-translations` directory takes precedence for `qt_<locale>.qm`.
+- External icon themes and skins from the separate `smplayer-themes` and `smplayer-skins` projects are not built or bundled.
 - Supports copying an existing mpv distribution into the output with `-MpvDir`.
 - Publishes a new timestamped output directory only after the required files have been checked. Records the source commit, build settings and executable SHA-256 checksum in `build-info.txt`.
 
