@@ -4,7 +4,7 @@
 
 Read the Qt 5 version, architecture and MinGW package from .github/workflows/build-windows-64.yml. A source archive must include this workflow. Missing, ambiguous or incompatible settings stop provisioning. Keep the pre-existing Qt-<version> cache name for win64_mingw81. Qualify other Qt cache names by architecture. Python, uv and aqtinstall are provisioning choices. Verify the qmake prefix, Qt version, GCC version and target before building.
 
-- Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the GitHub release SHA-256 before extraction and restore the process PATH on exit.
+- Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the full release or Scoop Main SHA-256 before extraction and restore the process PATH on exit.
 - Reuse x64 Python 3.9–3.13 or acquire private CPython 3.12. Avoid automatic launcher installations.
 - Reuse compatible Python and uv. When needed, verify the official uv ZIP and use uv to provision private Python with `--no-bin` and `--no-registry`. Keep the versioned aqtinstall environment and uv cache under the toolchain directory.
 - aqtinstall: `Ensure-Aqt` uses `uv venv` and `uv pip install` with the selected interpreter, explicit official index, pinned aqtinstall version, no implicit Python download, and isolation from inherited uv settings. Provision lazily only when a missing kit or requested optional SSL requires it. Do not install dependencies into global Python or force an upgrade on each run. Reuse the project-local uv cache and validated environment.
@@ -42,4 +42,4 @@ UPX is not part of the current SMPlayer bootstrapper or a build prerequisite. Do
 
 ## Portable dependency regression checks
 
-Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the GitHub release SHA-256 before extraction and restore the process PATH on exit. Cache uv, a private Python runtime and the isolated aqtinstall environment when kit provisioning needs them. Avoid global installs and Python registration. Run `tests/Test-PortableGit.ps1` offline. Also run `tests/Test-PortablePython.ps1`.
+Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the full release or Scoop Main SHA-256 before extraction and restore the process PATH on exit. Cache uv, a private Python runtime and the isolated aqtinstall environment when kit provisioning needs them. Avoid global installs and Python registration. Run `tests/Test-PortableGit.ps1` offline. Also run `tests/Test-PortablePython.ps1`.

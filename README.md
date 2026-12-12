@@ -10,6 +10,16 @@ You can download and run the script on its own: it automatically clones the offi
 
 It complements the official [`compile_windows2.cmd`](https://github.com/smplayer-dev/smplayer/blob/master/compile_windows2.cmd) and builds upon the PowerShell build script originally submitted in [PR #1452](https://github.com/smplayer-dev/smplayer/pull/1452).
 
+## Dependency recovery
+
+Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
+
+Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
+
+For uv, try the GitHub ZIP and then the SHA-256 verified PyPI wheel before WinGet. For Python 3.12, try the private uv runtime and then the SHA-512 verified NuGet package before WinGet. Keep aqtinstall in its isolated environment.
+
+When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
+
 ## Motivation
 
 I wanted to build SMPlayer from the latest source code without waiting for another official release or manually setting up Qt, MinGW and the other tools required to compile it.
@@ -121,9 +131,13 @@ Git, Python, uv, Qt and MinGW do not need to be manually installed beforehand on
 
 ### Portable dependencies
 
-The first MinGit download uses the latest stable x64 ZIP and its SHA-256 from the official GitHub release. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. The bootstrapper does not require WinGet.
+The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-256 using the official GitHub release or Scoop Main metadata. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. Portable acquisition does not require WinGet.
 
 ### Windows path length
+
+New cache names for MinGit and uv archives use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names.
+
+Qt generator commands use the selected tool names on the build process PATH when the Qt directory contains spaces or parentheses.
 
 Spaces are supported in source and toolchain paths. Keep the existing printable ASCII and shell character restrictions. Choose a short `-BaseDir` to leave room for nested Qt headers. Temporary folders use compact identifiers. Checked paths must stay below 260 characters for files and 248 for directories. External tools can create additional files.
 

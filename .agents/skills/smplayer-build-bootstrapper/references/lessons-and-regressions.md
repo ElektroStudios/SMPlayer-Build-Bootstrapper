@@ -23,4 +23,8 @@ Keep historical failures and verified changes separate from hypotheses. When new
 
 ## Windows path regression checks
 
-Shorten temporary build, Python environment and aqt paths. Check required Qt and MinGW staging paths before downloading the kits. Spaces are supported in source and toolchain paths. Keep the existing printable ASCII and shell character restrictions. Choose a short `-BaseDir` to leave room for nested Qt headers. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and preserve the complete random GUID in its compact representation.
+Shorten temporary build, Python environment and aqt paths. Check required Qt and MinGW staging paths before downloading the kits. Spaces are supported in source and toolchain paths. Keep the existing printable ASCII and shell character restrictions. Choose a short `-BaseDir` to leave room for nested Qt headers. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and use a 12-digit random hexadecimal suffix with collision checks.
+
+## Compact paths and cache reuse
+
+New cache names for MinGit and uv archives use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names. Run `tests/Test-Layout.ps1` for legacy cache reuse and path limits. Qt generator commands use the selected tool names on the build process PATH when the Qt directory contains spaces or parentheses.

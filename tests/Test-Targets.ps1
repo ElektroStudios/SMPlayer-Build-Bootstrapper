@@ -40,7 +40,8 @@ Write-Host 'PASS: empty and invalid input, explicit targets, exit, legacy flags 
 
 Assert-BuildPath 'C:\Nueva carpeta\SMPlayer Build\src\smplayer'
 Assert-BuildPath 'C:\Qt Kit\MinGW 8.1.0'
-foreach ($invalid in @('C:\a&b','C:\Qt(5)',"C:\a`tb",('C:\x' + [char]0xE9))) {
+Assert-BuildPath 'C:\Qt(5)'
+foreach ($invalid in @('C:\a&b',"C:\a`tb",('C:\x' + [char]0xE9))) {
     Assert-Rejected { Assert-BuildPath $invalid } 'printable ASCII'
 }
 
@@ -66,7 +67,7 @@ function Run([string] $Exe, [string[]] $Arguments) {
     } else { throw "Unexpected tool $Exe" }
 }
 function Invoke-QtDeployment { return $true }
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ('Nueva carpeta smplayer-targets-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('Nueva carpeta(2) smplayer-targets-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixture)
 try {
     $RepoDir = Join-Path $fixture 'source'

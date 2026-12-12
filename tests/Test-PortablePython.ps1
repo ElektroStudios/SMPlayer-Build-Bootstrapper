@@ -34,6 +34,7 @@ function Capture($Exe,$Arguments) {
     if ($Arguments -contains '-c') { return $aqtVersion }
     throw 'Unexpected probe'
 }
+function uv.exe { Run 'uv.exe' $args; $script:LASTEXITCODE = 0 }
 function Run($Exe,$Arguments) {
     if ($Exe -ne 'uv.exe') { return }
     if ($env:UV_PYTHON_INSTALL_REGISTRY -ne '0' -or $env:UV_PYTHON_INSTALL_DIR -ne (Join-Path $BaseDir 'Python')) { throw 'Global interpreter requested' }

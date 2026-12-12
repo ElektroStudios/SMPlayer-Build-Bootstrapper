@@ -21,4 +21,4 @@
 
 Keep progress suppression local to metadata lookup. Preserve transfer and ZIP progress.
 
-If a future change introduces direct file downloads, follow the sibling bootstrappers. Prefer native `curl.exe` with visible progress and HTTPS-only redirects, use foreground BITS when curl is absent and use locally progress-disabled `Invoke-WebRequest` as a final fallback. Preserve cancellation and authoritative integrity checks.
+If a future change introduces direct file downloads, follow the sibling bootstrappers. Prefer native `curl.exe` with visible progress and HTTPS-only redirects, use foreground BITS when curl is absent or reports a recoverable transfer error and use locally progress-disabled `Invoke-WebRequest` as a final fallback. Preserve cancellation and authoritative integrity checks.
