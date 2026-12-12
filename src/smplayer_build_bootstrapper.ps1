@@ -88,19 +88,6 @@ $exitCode = 1
 $cancelled = $false
 $script:aqtPython = ''
 
-function Get-BootstrapperRoot([string] $ScriptDirectory) {
-    # Recognize the repository layout without treating every folder named src as a checkout.
-    $directory = [IO.DirectoryInfo]::new($ScriptDirectory)
-    if ($directory.Name -ieq 'src' -and $directory.Parent) {
-        $parent = $directory.Parent.FullName
-        if ((Test-Path -LiteralPath (Join-Path $parent 'tests') -PathType Container) -and
-            (Test-Path -LiteralPath (Join-Path $parent 'README.md') -PathType Leaf)) {
-            return $parent
-        }
-    }
-    return $directory.FullName
-}
-
 # Read a complete line so users can edit the choice before pressing Enter.
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
     while ($true) {
@@ -745,7 +732,7 @@ try {
     $selectedTarget = Resolve-BuildTarget $PSBoundParameters ([Console]::IsInputRedirected)
     if (-not $selectedTarget) { $cancelled = $true; $exitCode = 0; return }
     [Net.ServicePointManager]::SecurityProtocol = $originalTls -bor [Net.SecurityProtocolType]::Tls12
-    $bootstrapRoot = Get-BootstrapperRoot $PSScriptRoot
+    $bootstrapRoot = $PSScriptRoot
     $standalone = -not $RepoDir -and -not (Test-Source $bootstrapRoot)
     if ($standalone -and (Test-Path -LiteralPath (Join-Path $bootstrapRoot 'src\smplayer.pro'))) { throw 'The local SMPlayer source checkout is incomplete.' }
     if (-not $RepoDir) { $RepoDir = if ($standalone) { Join-Path $bootstrapRoot 'smplayer' } else { $bootstrapRoot } }

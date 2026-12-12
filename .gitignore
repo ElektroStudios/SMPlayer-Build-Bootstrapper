@@ -1,3 +1,9 @@
+# Standalone data beside the script in src/
+/src/smplayer/
+/src/smplayer-build/
+/src/smplayer-toolchain/
+/src/.smplayer-clone-*/
+
 # Local source, generated binaries and reusable toolchain cache.
 /smplayer/
 /smplayer-build/

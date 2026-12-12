@@ -140,7 +140,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\smplayer_build_bo
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\smplayer_build_bootstrapper.ps1"
 ```
 
-The examples below use the repository layout. For a separate download, omit `src\` from the script path. In a full clone or ZIP, the script recognizes the root by its README and `tests/` directory. Generated files keep their previous locations outside `src/`. A separate download uses its own folder as the starting point.
+The examples below use the repository layout. For a separate download, omit `src\` from the script path. In standalone mode the script uses its own directory as the base for default paths, regardless of the current working directory. In a full clone or ZIP this is `src/`.
 
 Choose a target and review the configuration. Type **Y** to start or **N** to cancel, then press **Enter**. The script only obtains sources and dependencies after confirmation.
 
@@ -168,9 +168,8 @@ There is no default selection. Blank input, whitespace and invalid choices repea
 A single target keeps the existing output layout.
 
 ```text
-SMPlayer-Build-Bootstrapper/
-├── src/
-│   └── smplayer_build_bootstrapper.ps1
+SMPlayer-Build-Bootstrapper/src/
+├── smplayer_build_bootstrapper.ps1
 ├── smplayer/
 │   ├── .git/
 │   └── src/
