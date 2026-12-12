@@ -6,7 +6,7 @@
 - Upstream source: https://github.com/smplayer-dev/smplayer (`master`).
 - Historical upstream contribution: https://github.com/smplayer-dev/smplayer/pull/1452 (`compile_windows3.ps1`).
 - Related design precedent: https://github.com/ElektroStudios/OpenHashTab-Build-Bootstrapper. Borrow principles, not unrelated MSVC/WiX or other projects' requirements.
-- Main entry point: `smplayer_build_bootstrapper.ps1`; accompanying `README.md`, `LICENSE`, `.gitignore`, screenshots and agent instructions. This is not a VB.NET, WinForms or .NET solution and no automated test project is present in the supplied baseline.
+- Main entry point: `src/smplayer_build_bootstrapper.ps1`; accompanying `README.md`, `LICENSE`, `.gitignore`, screenshots and agent instructions. This is not a VB.NET, WinForms or .NET solution and no automated test project is present in the supplied baseline.
 - Maintain the script as a standalone distributable file, not dependent on the agent folders or other repository files at runtime. Agent files are development guidance only.
 - The inspected attachment declares version 1.2 and MIT licensing for the bootstrapper. Do not transfer that license to upstream source or dependencies. Check actual versions and license notices before editing release metadata.
 
@@ -40,3 +40,7 @@ Use regional grouping for displayed counts and sizes. Keep versions, checksums, 
 ## Git working tree
 
 Keep bootstrapper reports, backups and private packaging stages outside the upstream checkout. Never edit upstream Git ignore rules, index or tracked files to hide generated artifacts. Compare Git status before and after a repeated build, including untracked files. Preserve pre-existing changes and recovery files. Keep qmake intermediates and edition manifests outside the upstream checkout. Run `tests/Test-GitStatus.ps1` with Git available.
+
+## Repository layout
+
+Keep `src/smplayer_build_bootstrapper.ps1` self-contained and keep `tests/` at the repository root. Update README links, test paths and `.sonarcloud.properties` together. Run `tests/Test-Layout.ps1` after layout changes. Preserve the root working directories for full checkouts and the script directory for individual downloads, including standalone folders named `src`. Preserve the release asset filename.

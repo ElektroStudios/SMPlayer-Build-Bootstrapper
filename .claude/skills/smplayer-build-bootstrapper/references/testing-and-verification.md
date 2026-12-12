@@ -8,7 +8,7 @@
 ```powershell
 $tokens = $null
 $errors = $null
-$path = (Resolve-Path -LiteralPath '.\smplayer_build_bootstrapper.ps1').Path
+$path = (Resolve-Path -LiteralPath '.\src\smplayer_build_bootstrapper.ps1').Path
 $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { $errors | Out-String | Write-Error; exit 1 }
 ```

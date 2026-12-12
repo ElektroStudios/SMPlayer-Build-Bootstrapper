@@ -23,3 +23,7 @@ If the preferred copy is unavailable, use the identical alternative. Never load 
 - Report errors, return meaningful exit codes, restore process-scoped environment changes and dispose owned resources. Distinguish mandatory failures from documented optional features.
 - Do not claim a working Windows build or playback test on the basis of static analysis. Preserve unrelated work and keep documentation consistent with behavior.
 - Do not commit, push, tag, publish, release or change version without explicit authorization. Deliver changed files in a ZIP when requested; both technical skill copies must remain byte-identical.
+
+## Repository layout
+
+Maintain the standalone entry point at `src/smplayer_build_bootstrapper.ps1`. Keep `tests/` at the root and run the PowerShell tests from there. Preserve the existing source, cache and output locations when changing script paths.

@@ -4,7 +4,7 @@
 
 ## Overview
 
-This repository provides `smplayer_build_bootstrapper.ps1`, a standalone, interactive PowerShell script designed to automate the entire [SMPlayer](https://github.com/smplayer-dev/smplayer) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and deploying its required runtime files.
+This repository provides [`src/smplayer_build_bootstrapper.ps1`](src/smplayer_build_bootstrapper.ps1), a standalone, interactive PowerShell script designed to automate the entire [SMPlayer](https://github.com/smplayer-dev/smplayer) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the application and deploying its required runtime files.
 
 You can download and run the script on its own: it automatically clones the official SMPlayer `master` branch if no local source checkout is available beside it. Alternatively, place it in an existing SMPlayer repository root or specify `-RepoDir` to build that particular checkout.
 
@@ -39,7 +39,7 @@ These screenshots show an earlier release. Version 1.2 adds a target menu before
 ### Automatic source acquisition
 
 - **Standalone mode:** Clones the official `https://github.com/smplayer-dev/smplayer.git` repository at the `master` branch into a `smplayer` subdirectory alongside the script. The full Git history and tags are retained, and submodules are initialized during cloning.
-- **Existing checkout mode:** Builds the source beside the script or the checkout specified with `-RepoDir`, without automatically updating or changing its branch.
+- **Existing checkout mode:** Builds the checkout containing the separately downloaded script or the checkout specified with `-RepoDir`, without automatically updating or changing its branch.
 - **Explicit source updates:** Reuses the existing standalone clone by default. `-UpdateSource` fetches and fast-forwards a clean official clone without resetting, discarding changes or switching branches.
 
 ### Interactive build configuration
@@ -128,13 +128,19 @@ The script reuses compatible cached kits and separates Qt builds by MinGW archit
 
 ### Option 1 — Run the standalone script (recommended)
 
-1. Download [`smplayer_build_bootstrapper.ps1`](smplayer_build_bootstrapper.ps1), or download this repository as a ZIP and extract it.
-2. Save it to a short path such as `C:\SMPlayer-Build-Bootstrapper`.
-3. Open a 64-bit Windows PowerShell console in that folder and run:
+**Full repository** — Clone or extract this repository to a writable path without spaces, such as `C:\SMPlayer-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\smplayer_build_bootstrapper.ps1"
+```
+
+**Single file** — Download [`smplayer_build_bootstrapper.ps1`](https://raw.githubusercontent.com/ElektroStudios/SMPlayer-Build-Bootstrapper/main/src/smplayer_build_bootstrapper.ps1) and run this command from the folder containing the file
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\smplayer_build_bootstrapper.ps1"
 ```
+
+The examples below use the repository layout. For a separate download, omit `src\` from the script path. In a full clone or ZIP, the script recognizes the root by its README and `tests/` directory. Generated files keep their previous locations outside `src/`. A separate download uses its own folder as the starting point.
 
 Choose a target and review the configuration. Type **Y** to start or **N** to cancel, then press **Enter**. The script only obtains sources and dependencies after confirmation.
 
@@ -163,7 +169,8 @@ A single target keeps the existing output layout.
 
 ```text
 SMPlayer-Build-Bootstrapper/
-├── smplayer_build_bootstrapper.ps1
+├── src/
+│   └── smplayer_build_bootstrapper.ps1
 ├── smplayer/
 │   ├── .git/
 │   └── src/
@@ -185,7 +192,7 @@ SMPlayer-Build-Bootstrapper/
 ### Build both editions
 
 ```powershell
-.\smplayer_build_bootstrapper.ps1 -Target Both
+.\src\smplayer_build_bootstrapper.ps1 -Target Both
 ```
 
 Both editions share the same source revision, Qt and MinGW. Separate qmake directories keep compiler flags and object files isolated. Each folder contains a complete deployment with its own `build-info.txt` and SHA-256 for `smplayer.exe`.
@@ -210,7 +217,7 @@ The script publishes the timestamped folder only after both editions pass valida
 By default, the script reuses the existing standalone checkout. To obtain newer official commits, run:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\smplayer_build_bootstrapper.ps1" -UpdateSource
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\smplayer_build_bootstrapper.ps1" -UpdateSource
 ```
 
 This update is fast-forward-only and requires a clean checkout on the official `master` branch. Divergent history and local changes are not discarded.
@@ -220,7 +227,7 @@ This update is fast-forward-only and requires a clean checkout on the official `
 Place the script in the root of your existing SMPlayer checkout, or specify the source path explicitly from PowerShell:
 
 ```powershell
-.\smplayer_build_bootstrapper.ps1 -RepoDir 'D:\Projects\smplayer'
+.\src\smplayer_build_bootstrapper.ps1 -RepoDir 'D:\Projects\smplayer'
 ```
 
 The existing source is built as-is, without cloning, fetching, pulling or switching branches.
@@ -228,7 +235,7 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 ### Unattended build with an existing toolchain
 
 ```powershell
-.\smplayer_build_bootstrapper.ps1 -Target Portable -AssumeYes -NoPause -NoInstall
+.\src\smplayer_build_bootstrapper.ps1 -Target Portable -AssumeYes -NoPause -NoInstall
 ```
 
 > [!IMPORTANT]
@@ -237,13 +244,13 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 ### Standard edition with a custom output location
 
 ```powershell
-.\smplayer_build_bootstrapper.ps1 -Target Standard -DistDir 'D:\Builds\SMPlayer'
+.\src\smplayer_build_bootstrapper.ps1 -Target Standard -DistDir 'D:\Builds\SMPlayer'
 ```
 
 ### Include an existing playback engine
 
 ```powershell
-.\smplayer_build_bootstrapper.ps1 -MpvDir 'D:\Tools\mpv'
+.\src\smplayer_build_bootstrapper.ps1 -MpvDir 'D:\Tools\mpv'
 ```
 
 SMPlayer is a graphical frontend for mpv and MPlayer. The playback engine is not required for compiling SMPlayer, and it is not downloaded or compiled by default. To play media, configure an existing engine in SMPlayer or provide a trusted mpv distribution as shown above. The standard edition flag does not produce an installer.
