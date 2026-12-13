@@ -10,7 +10,7 @@
 
 - Resolve the source and verify the Qt and MinGW kits once. Generate the revision header, compile the web server and translations and resolve optional OpenSSL once per run.
 - Build Portable with `DEFINES+=PORTABLE_APP` and Standard without it. Never reuse Makefiles, object files or deployment directories across editions. Preserve the working directory on failure.
-- Keep the single-edition layout at `<timestamp>/`. For Both, stage `Portable/` then `Standard/` under one private output directory. Validate each executable, runtime and manifest, then rename the common directory once. Do not publish a partial pair. Clean only the current run's stage on failure.
+- Put each edition under `<timestamp>/Portable/` or `<timestamp>/Standard/`, including single-edition builds. For Both, stage `Portable/` then `Standard/` under one private output directory. Validate each executable, runtime and manifest, then rename the common directory once. Do not publish a partial pair. Clean only the current run's stage on failure.
 
 ## Qt deployment invariants
 

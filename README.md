@@ -54,7 +54,7 @@ These screenshots show an earlier release. Version 1.2 adds a target menu before
 
 ### Interactive build configuration
 
-Type the option number and press **Enter**. You can edit your choice before submitting it. For confirmation, type **Y** or **N** and press **Enter**. Empty or invalid input repeats the prompt. Enter **0** to exit.
+The script checks workspace paths before target selection. Type the option number and press **Enter**. Enter **0** to exit. Confirm with **Y** or **N** followed by **Enter**. Empty or invalid input repeats the prompt.
 
 - Displays the resolved source, toolchain, output and edition settings before modifying anything.
 - Requires an explicit Y/N confirmation unless `-AssumeYes` is specified.
@@ -129,6 +129,12 @@ Git, Python, uv, Qt and MinGW do not need to be manually installed beforehand on
 
 ## Usage
 
+### Windows output folders
+
+Each new run under `-build` uses local time, for example `2026∕12∕13 00∶59∶43`. The division slash (U+2215) and ratio sign (U+2236) are part of a single folder name. If that name already exists, the next run uses `2026∕12∕13 00∶59∶43 (2)`. Earlier builds stay intact.
+
+Each selected edition has its own `Portable/` or `Standard/` subfolder with its executable, runtime files and build report. Selecting Both publishes the pair together.
+
 ### Portable dependencies
 
 The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-256 using the official GitHub release or Scoop Main metadata. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. Portable acquisition does not require WinGet.
@@ -186,7 +192,7 @@ Select an option [0-3]:
 
 There is no default selection. Blank input, whitespace and invalid choices repeat the prompt. Enter alone also leaves the Y/N confirmation pending.
 
-A single target keeps the existing output layout.
+A single target creates only its selected edition folder. This example shows Portable. Selecting Standard creates `Standard/` in the same position.
 
 ```text
 SMPlayer-Build-Bootstrapper/src/
@@ -198,15 +204,16 @@ SMPlayer-Build-Bootstrapper/src/
 │   ├── Qt-5.15.2/
 │   └── MinGW-8.1.0/
 └── smplayer-build/
-    └── yyyy-MM-dd_HH-mm-ss-fff/
-        ├── smplayer.exe
-        ├── simple_web_server.exe
-        ├── build-info.txt
-        ├── platforms/
-        ├── themes/
-        ├── licenses/
-        ├── translations/
-        └── ...
+    └── 2026∕12∕13 00∶59∶43/
+        └── Portable/
+            ├── smplayer.exe
+            ├── simple_web_server.exe
+            ├── build-info.txt
+            ├── platforms/
+            ├── themes/
+            ├── licenses/
+            ├── translations/
+            └── ...
 ```
 
 ### Build both editions
@@ -219,7 +226,7 @@ Both editions share the same source revision, Qt and MinGW. Separate qmake direc
 
 ```text
 smplayer-build/
-└── <timestamp>/
+└── 2026∕12∕13 00∶59∶43/
     ├── Portable/
     │   ├── smplayer.exe
     │   ├── build-info.txt

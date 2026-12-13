@@ -138,8 +138,9 @@ try {
         $wanted = if ($case -eq 'Both') { 'Portable,Standard' } else { $case }
         if (($script:commands -join ',') -cne $wanted) { throw 'Unexpected build order' }
         foreach ($label in $script:commands) {
-            $folder = $result[0].FullName
-            if ($case -eq 'Both') { $folder = Join-Path $folder $label }
+            $folder = Join-Path $result[0].FullName $label
+            if (Test-Path -LiteralPath (Join-Path $result[0].FullName 'smplayer.exe')) { throw 'Flat publication' }
+            if (@(Get-ChildItem -LiteralPath $result[0].FullName -Force).Count -ne $script:commands.Count) { throw 'Unexpected edition' }
             $languages = Join-Path $folder 'translations'
             $actual = @(Get-ChildItem -LiteralPath $languages -File | ForEach-Object { $_.Name })
             $expected = @('sample.qm','qt_ja.qm','qt_eu.qm','qt_zh_CN.qm','qtbase_es.qm','qtbase_pt_BR.qm')
