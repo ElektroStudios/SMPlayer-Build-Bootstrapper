@@ -10,16 +10,6 @@ You can download and run the script on its own: it automatically clones the offi
 
 It complements the official [`compile_windows2.cmd`](https://github.com/smplayer-dev/smplayer/blob/master/compile_windows2.cmd) and builds upon the PowerShell build script originally submitted in [PR #1452](https://github.com/smplayer-dev/smplayer/pull/1452).
 
-## Dependency recovery
-
-Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
-
-Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
-
-For uv, try the GitHub ZIP and then the SHA-256 verified PyPI wheel before WinGet. For Python 3.12, try the private uv runtime and then the SHA-512 verified NuGet package before WinGet. Keep aqtinstall in its isolated environment.
-
-When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
-
 ## Motivation
 
 I wanted to build SMPlayer from the latest source code without waiting for another official release or manually setting up Qt, MinGW and the other tools required to compile it.
